@@ -7,7 +7,7 @@
 #define XBOX_PORT_HOST_H
 
 #define HOST_API_SLOT 0x0c000100
-#define HOST_API_VERSION 19
+#define HOST_API_VERSION 20
 
 /* a vertex of a triangle the renderer draws: x and y in the console's 640
  * by 480 pixels, rhw the PowerVR's 1/w, which grows toward the eye, u and v
@@ -39,6 +39,11 @@ struct host_draw {
      * else neither. the rectangle runs from x0, y0 to x1, y1, exclusive, in
      * the console's pixels */
     unsigned char clip_mode;
+    /* the Kamui list the draw came from, for the host's GPU profile: 1 the
+     * opaque, 2 the punch-through, 3 the translucent, 0 none (the movie) */
+    unsigned char list;
+    /* the draw is the stage's sky's, its backdrop, for the profile */
+    unsigned char sky;
     float alpha_ref;
     unsigned short clip_x0, clip_y0, clip_x1, clip_y1;
 };
@@ -194,6 +199,12 @@ struct host_api {
      * read. it holds until the frame's video_begin, after which the call
      * gives the next frame's. a host with none gives a null pointer */
     struct host_vertex *(*video_arena)(int *vertices);
+    /* a movie's frame as id's texture, width by height, from its planes:
+     * y_plane's bytes y_stride a row, cb_plane's and cr_plane's at half the
+     * width and height, c_stride a row (pl_mpeg's). the host converts them
+     * as it likes, a texture its renderer draws as video_texture's */
+    void (*video_movie_frame)(unsigned id, int width, int height, const unsigned char *y_plane,
+                              const unsigned char *cb_plane, const unsigned char *cr_plane, int y_stride, int c_stride);
 };
 
 #define HOST (*(struct host_api *const *)HOST_API_SLOT)
@@ -205,11 +216,6 @@ struct host_api {
  * grows from nothing to the full throw at the rim, in the stick's direction,
  * with no step at the dead zone's edge */
 #define HOST_STICK_DEAD 12 /* percent of the throw, the hosts' default */
-/* pad_read's buttons: where this bit is set, bits 24 to 31 are the right
- * stick's up and down, 0 to 255, 128 at rest, down more, which the
- * console's pad hasn't (the Xbox host's; the port's camera height) */
-#define HOST_PAD_RIGHT_Y (1u << 23)
-
 static inline void host_stick(int sx, int sy, int dead, int *x, int *y)
 {
     unsigned square = (unsigned)(sx * sx) + (unsigned)(sy * sy);

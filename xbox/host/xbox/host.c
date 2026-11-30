@@ -67,7 +67,6 @@
 #include "../../port/host.h"
 #include "../../port/port.h"
 #include "video.h"
-#include "audio.h"
 #include "aica_apu.h"
 
 #ifdef HOST_WITH_SOUND
@@ -99,16 +98,9 @@ static void xbox_sound_write(unsigned offset, unsigned value, int size)
 static void aica_apu_report(void)
 {
 }
-static void aica_apu_silence(void)
-{
-}
 static void aica_apu_preload(const char *name)
 {
     (void)name;
-}
-static void aica_apu_probe(int on)
-{
-    (void)on;
 }
 static void xbox_sound_report(void)
 {
@@ -814,6 +806,7 @@ static ULONG symbol_address(struct symbols *in, const char *name)
     return 0;
 }
 
+
 static const char *nearest(struct symbols *in, ULONG address, ULONG *past)
 {
     const char *best = NULL;
@@ -889,16 +882,18 @@ static unsigned call_kind, call_most_kind, call_most_blank;
  * calls: a frame whose calls took more than 14 ms logs its three costliest
  * kinds as the next frame begins (video_begin), and a call of more than
  * 4 ms logs itself, so that a hitch names what it was */
-static unsigned long long frame_kind_tsc[32];
-static unsigned frame_kind_calls[32];
+/* the host_api calls, one kind each, in their order */
+#define HOST_CALL_KINDS 33
+static unsigned long long frame_kind_tsc[HOST_CALL_KINDS];
+static unsigned frame_kind_calls[HOST_CALL_KINDS];
 static unsigned host_names_frame(void);
 static unsigned tsc_per_us(void);
-static const char *const host_call_names[32] = {
+static const char *const host_call_names[HOST_CALL_KINDS] = {
     "log", "exit", "file_open", "file_size", "file_read", "file_close", "dir_exists", "time_us",
     "wait_vblank", "pad_read", "set_interrupt", "get_date", "card_exists", "card_read", "card_write",
     "video_begin", "video_texture", "video_draw", "video_present", "video_fog", "aica_read", "aica_write",
     "video_textures_lost", "movie_memory", "video_vertices", "video_texture_packed", "video_texture_known",
-    "vram_commit", "video_store", "video_draw_items", "stats", "video_arena",
+    "vram_commit", "video_store", "video_draw_items", "stats", "video_arena", "video_movie_frame",
 };
 
 static unsigned long long host_irql_tsc; /* the IRQL's changes, for the profile */
@@ -931,15 +926,16 @@ static void leave_host(void)
             unsigned per_us = tsc_per_us();
             int k;
 
-            for (k = 0; k < 32; k++) {
+            for (k = 0; k < HOST_CALL_KINDS; k++) {
                 total += k == 8 ? 0 : frame_kind_tsc[k];
             }
-            if (total > 14000ull * per_us) {
+            /* the GPU profile's frames are all slow by design: not logged */
+            if (total > 14000ull * per_us && !video_gpu_profiling()) {
                 int best[3] = {-1, -1, -1}, j;
                 char line[256];
                 int at = 0;
 
-                for (k = 0; k < 32; k++) {
+                for (k = 0; k < HOST_CALL_KINDS; k++) {
                     for (j = 0; j < 3; j++) {
                         if (best[j] < 0 || frame_kind_tsc[k] > frame_kind_tsc[best[j]]) {
                             int m;
@@ -975,7 +971,7 @@ static void leave_host(void)
         frame_kind_calls[call_kind]++;
         /* the blank's wait (wait_vblank) is a wait by design, and the NV2A's
          * at a frame's begin common: because they filled the log, not logged */
-        if (call_kind != 8 && took > (call_kind == 15 ? 12000ull : 4000ull) * tsc_per_us()) {
+        if (call_kind != 8 && took > (call_kind == 15 ? 12000ull : 4000ull) * tsc_per_us() && !video_gpu_profiling()) {
             logf_("host: a %s of %lu us, at blank %u, frame %u\n", host_call_names[call_kind],
                   (ULONG)(took / tsc_per_us()), blanks, host_names_frame());
         }
@@ -1005,7 +1001,7 @@ static void leave_host(void)
  * to PASSIVE_LEVEL, and raising it after, delivers the DPCs pending and lets
  * other threads run, which the rest need: the files, the cards, the blank's
  * wait, the pads (SDL's locks), the present and the movie's memory */
-static const unsigned char host_fast[32] = {
+static const unsigned char host_fast[HOST_CALL_KINDS] = {
     [0] = 1,  /* log */
     [7] = 1,  /* time_us */
     [15] = 1, /* video_begin */
@@ -1022,20 +1018,22 @@ static const unsigned char host_fast[32] = {
     [29] = 1, /* video_draw_items */
     [30] = 1, /* stats */
     [31] = 1, /* video_arena */
+    [32] = 1, /* video_movie_frame */
 };
 
 /* the calls by kind, and the timestamp counts lowering and raising the IRQL
  * took, for the profile */
-static unsigned host_calls[32];
+static unsigned host_calls[HOST_CALL_KINDS];
 
 void host_lower_irql(unsigned k)
 {
-    host_calls[k & 31]++;
+    k = k < HOST_CALL_KINDS ? k : 0;
+    host_calls[k]++;
     if (host_busy == 1) {
         call_started = __builtin_ia32_rdtsc();
-        call_kind = k & 31;
+        call_kind = k;
     }
-    if (!host_fast[k & 31] && KeGetCurrentIrql() > PASSIVE_LEVEL) {
+    if (!host_fast[k] && KeGetCurrentIrql() > PASSIVE_LEVEL) {
         unsigned long long t0 = __builtin_ia32_rdtsc();
 
         KfLowerIrql(PASSIVE_LEVEL);
@@ -1107,13 +1105,11 @@ static void *raw_file_open(const char *path)
     }
     {
         /* a sound bank: its samples converted ahead, from the sound pack
-         * (aica_apu.c), read here where the game is loading anyway.
-         * HOST_SOUND_PACK=0 leaves them to their key ons */
+         * (aica_apu.c), read here where the game is loading anyway */
         size_t length = strlen(name);
         const char *base = strrchr(name, '/');
 
-        if (have_sound && length > 4 && strcmp(name + length - 4, ".MLT") == 0 &&
-            (setting("HOST_SOUND_PACK") == NULL || strtoul(setting("HOST_SOUND_PACK"), NULL, 10) != 0)) {
+        if (have_sound && length > 4 && strcmp(name + length - 4, ".MLT") == 0) {
             aica_apu_preload(base != NULL ? base + 1 : name);
         }
     }
@@ -1291,7 +1287,6 @@ static unsigned scripted_buttons(int *x, int *y)
 static int have_pads;
 static SDL_GameController *pad;
 static volatile int report_wanted; /* the pad's Back, for blank_chores */
-static int sound_frozen;
 
 static void pads_open(void)
 {
@@ -1333,6 +1328,11 @@ static void to_dashboard(void)
     }
     HalReturnToFirmware(HalRebootRoutine);
 }
+
+/* the right stick's dead zone, percent of its throw across: wider than the
+ * left stick's (HOST_STICK_DEAD), so that a thumb resting on it turns the
+ * camera less */
+#define RIGHT_STICK_DEAD 20
 
 static unsigned pad_buttons(int *x, int *y, int *l, int *r)
 {
@@ -1422,7 +1422,7 @@ static unsigned pad_buttons(int *x, int *y, int *l, int *r)
          * as the triggers do: its left as L, its right as R, by how far
          * past the dead zone, the deeper of stick and trigger taken */
         int across = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX);
-        int dead = 32767 * HOST_STICK_DEAD / 100;
+        int dead = 32767 * RIGHT_STICK_DEAD / 100;
         int depth = across < 0 ? -across : across;
 
         if (depth > dead) {
@@ -1435,24 +1435,6 @@ static unsigned pad_buttons(int *x, int *y, int *l, int *r)
                 *r = value;
             }
         }
-    }
-    {
-        /* the right stick's up and down, the camera's height (the port's
-         * camera.c, under XBOX): past the dead zone, 0 to 255 with 128 at
-         * rest, in bits 24 to 31, bit 23 saying they are there
-         * (HOST_PAD_RIGHT_Y, xbox/port/host.h). down is more */
-        int down = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY);
-        int dead = 32767 * HOST_STICK_DEAD / 100;
-        int depth = down < 0 ? -down : down;
-        int value = 128;
-
-        if (depth > dead) {
-            int past = (depth - dead) * 127 / (32767 - dead);
-
-            past = past > 127 ? 127 : past;
-            value = down < 0 ? 128 - past : 128 + past;
-        }
-        buttons |= HOST_PAD_RIGHT_Y | (unsigned)value << 24;
     }
     return buttons;
 }
@@ -1601,6 +1583,15 @@ static struct host_vertex *raw_video_arena(int *vertices)
     return video_arena(vertices);
 }
 
+/* a movie's frame from its planes (video.c), into a linear texture */
+static void raw_video_movie_frame(unsigned id, int width, int height, const unsigned char *y, const unsigned char *cb,
+                                  const unsigned char *cr, int y_stride, int c_stride)
+{
+    if (have_video) {
+        video_movie_frame(id, width, height, y, cb, cr, y_stride, c_stride);
+    }
+}
+
 /* since the last call, in microseconds: the waits for the NV2A and for the
  * display's blank (video.c), and the sound's emulation */
 static void raw_stats(unsigned out[4])
@@ -1632,8 +1623,40 @@ static void raw_video_vertices(const struct host_vertex *vertices, int count)
     }
 }
 
+/* the game's MXCSR, as fpu_as_console set it before main */
+static unsigned game_csr;
+
+/* the game's float modes, checked once a frame on its thread: MXCSR less its
+ * sticky exception flags, and the x87's control word. code the game's thread
+ * calls into (the host's, nxdk's, pbkit's) must leave them as they were, or
+ * the game's sums round otherwise than the console's, as the blank's chores
+ * once made them (XBOX.md, Fixed bugs). the first change is logged, and each
+ * is put back */
+static void fpu_check(void)
+{
+    static int logged;
+    unsigned csr;
+    unsigned short word;
+
+    __asm__ volatile("stmxcsr %0" : "=m"(csr));
+    __asm__ volatile("fnstcw %0" : "=m"(word));
+    if ((csr & ~0x3fu) == (game_csr & ~0x3fu) && word == 0x0e7f) {
+        return;
+    }
+    if (!logged) {
+        logged = 1;
+        logf_("host: the game's float modes changed: MXCSR 0x%04x (0x%04x), x87 control word 0x%04x (0x0e7f)\n",
+              csr, game_csr, word);
+    }
+    csr = (game_csr & ~0x3fu) | (csr & 0x3fu);
+    word = 0x0e7f;
+    __asm__ volatile("ldmxcsr %0" : : "m"(csr));
+    __asm__ volatile("fldcw %0" : : "m"(word));
+}
+
 static void raw_video_present(void)
 {
+    fpu_check();
     if (have_video) {
         video_present();
     }
@@ -1683,12 +1706,12 @@ static struct host_api api = {
     raw_video_begin, raw_video_texture, raw_video_draw, raw_video_present, raw_video_fog,
     raw_aica_read, raw_aica_write, raw_video_textures_lost, raw_movie_memory, raw_video_vertices,
     raw_video_texture_packed, raw_video_texture_known, raw_vram_commit, raw_video_store, raw_video_draw_items,
-    raw_stats, raw_video_arena,
+    raw_stats, raw_video_arena, raw_video_movie_frame,
 };
 
 /* every call runs on the host's stack, through a thunk, as on the PC: the
  * game's stacks are as small as the console's */
-#define THUNKS 32
+#define THUNKS 33
 #define HOST_STACK_SIZE 0x100000
 static char host_stack[HOST_STACK_SIZE] __attribute__((aligned(16)));
 char *host_stack_low = host_stack;
@@ -1701,6 +1724,7 @@ THUNK(0); THUNK(1); THUNK(2); THUNK(3); THUNK(4); THUNK(5); THUNK(6); THUNK(7);
 THUNK(8); THUNK(9); THUNK(10); THUNK(11); THUNK(12); THUNK(13); THUNK(14); THUNK(15);
 THUNK(16); THUNK(17); THUNK(18); THUNK(19); THUNK(20); THUNK(21); THUNK(22); THUNK(23);
 THUNK(24); THUNK(25); THUNK(26); THUNK(27); THUNK(28); THUNK(29); THUNK(30); THUNK(31);
+THUNK(32);
 __asm__(".text\n"
         "host_thunk_common:\n"
         "    lock incl _host_busy\n"
@@ -1753,13 +1777,13 @@ void host_thunk_0(void), host_thunk_1(void), host_thunk_2(void), host_thunk_3(vo
     host_thunk_15(void), host_thunk_16(void), host_thunk_17(void), host_thunk_18(void), host_thunk_19(void),
     host_thunk_20(void), host_thunk_21(void), host_thunk_22(void), host_thunk_23(void), host_thunk_24(void),
     host_thunk_25(void), host_thunk_26(void), host_thunk_27(void), host_thunk_28(void), host_thunk_29(void),
-    host_thunk_30(void), host_thunk_31(void);
+    host_thunk_30(void), host_thunk_31(void), host_thunk_32(void);
 static void (*const thunks[THUNKS])(void) = {
     host_thunk_0,  host_thunk_1,  host_thunk_2,  host_thunk_3,  host_thunk_4,  host_thunk_5,  host_thunk_6,
     host_thunk_7,  host_thunk_8,  host_thunk_9,  host_thunk_10, host_thunk_11, host_thunk_12, host_thunk_13,
     host_thunk_14, host_thunk_15, host_thunk_16, host_thunk_17, host_thunk_18, host_thunk_19, host_thunk_20,
     host_thunk_21, host_thunk_22, host_thunk_23, host_thunk_24, host_thunk_25, host_thunk_26, host_thunk_27,
-    host_thunk_28, host_thunk_29, host_thunk_30, host_thunk_31,
+    host_thunk_28, host_thunk_29, host_thunk_30, host_thunk_31, host_thunk_32,
 };
 
 /* the blank's interrupt. clock_hook runs first of the kernel's clock
@@ -1791,14 +1815,31 @@ __asm__(".text\n"
         "    jmp *_clock_original\n"
         /* where a redirected blank resumes the game's thread: on the port's
          * interrupt stack, the host's chores, then the port's entry, every
-         * register and the flags as the interrupt found them */
+         * register and the flags as the interrupt found them.
+         *
+         * the x87 and SSE state too: the game may be anywhere, with values
+         * live in its XMM and x87 registers, and the chores' sound
+         * emulation computes in them. the port's entry saves that state
+         * only after the chores, so without the FXSAVE here they ran over
+         * it, and the game resumed on their values: a view test or a
+         * matrix gone wrong for a frame, the stage's objects and the land
+         * dropped. the chores run as from a host call: an empty x87 stack,
+         * the game's control word and MXCSR */
         ".globl _blank_trampoline\n"
         "_blank_trampoline:\n"
         "    movl _blank_stack_top, %esp\n"
         "    pushfl\n"
         "    pushal\n"
         "    cld\n"
+        "    movl %esp, %ebx\n"
+        "    subl $512, %esp\n"
+        "    andl $-16, %esp\n"
+        "    fxsave (%esp)\n"
+        "    fninit\n"
+        "    fldcw (%esp)\n"
         "    call _blank_chores_c\n"
+        "    fxrstor (%esp)\n"
+        "    movl %ebx, %esp\n"
         "    popal\n"
         "    popfl\n"
         "    jmp *_blank_entry\n"
@@ -2130,8 +2171,8 @@ static void report_host_part(void)
     logf_("report: video memory backed: %u KB of %u\n", vram_committed >> 10, (unsigned)(PORT_VRAM_SIZE >> 10));
     if (have_sound) {
         aica_apu_report_memory();
-        logf_("report: sound: the most one blank's chores took since the last report %lu us%s\n",
-              (ULONG)(sound_most_ticks * 1000000 / frequency), sound_frozen ? " (frozen now)" : "");
+        logf_("report: sound: the most one blank's chores took since the last report %lu us\n",
+              (ULONG)(sound_most_ticks * 1000000 / frequency));
     }
     sound_most_ticks = 0;
     logf_("report: the log: %u of %u KB\n", log_length >> 10, LOG_SIZE >> 10);
@@ -2157,12 +2198,12 @@ static void report_host_part(void)
     {
         /* the timestamp counter's rate, by the performance counter's since
          * the start */
-        static const char *const names[32] = {
+        static const char *const names[HOST_CALL_KINDS] = {
             "log", "exit", "file_open", "file_size", "file_read", "file_close", "dir_exists", "time_us",
             "wait_vblank", "pad_read", "set_interrupt", "get_date", "card_exists", "card_read", "card_write",
             "video_begin", "video_texture", "video_draw", "video_present", "video_fog", "aica_read", "aica_write",
             "video_textures_lost", "movie_memory", "video_vertices", "video_texture_packed", "video_texture_known",
-            "vram_commit", "video_store", "video_draw_items", "stats", "video_arena",
+            "vram_commit", "video_store", "video_draw_items", "stats", "video_arena", "video_movie_frame",
         };
         static unsigned long long tsc0, qpc0;
         unsigned long long tsc = __builtin_ia32_rdtsc(), qpc = KeQueryPerformanceCounter();
@@ -2211,9 +2252,6 @@ static void report_step(void)
               frames_rendered != NULL ? (unsigned)*frames_rendered : 0);
         report_asked = blanks;
         report_stage = 1;
-        if (have_video) {
-            video_shot_burst();
-        }
         if (port_report_flag != NULL) {
             *port_report_flag = 1;
         }
@@ -2346,43 +2384,17 @@ static void blank_chores(void)
 
     /* the sound: the ARM7 and the channels' model for the blanks since the
      * last chores, the APU's voices after them */
-    /* the sound frozen: the ARM7 and the channels don't run, their state
-     * stays as it was, which the game's sound calls read on, and the voices
-     * stop. HOST_SOUND_FREEZE_AT=N freezes it at frame N, for the sound's
-     * cost against the game's rate */
-    {
-        static unsigned freeze_at = ~0u;
-        static int checked;
-
-        if (!checked) {
-            checked = 1;
-            if (setting("HOST_SOUND_FREEZE_AT") != NULL) {
-                freeze_at = (unsigned)strtoul(setting("HOST_SOUND_FREEZE_AT"), NULL, 10);
-            }
-        }
-        if (have_sound && script_now() >= freeze_at) {
-            freeze_at = ~0u;
-            sound_frozen = !sound_frozen;
-            if (sound_frozen) {
-                aica_apu_silence();
-            }
-            logf_("host: sound %s at blank %u, frame %u\n", sound_frozen ? "frozen" : "running again", blanks,
-                  frames_rendered != NULL ? (unsigned)*frames_rendered : 0);
-        }
-    }
     if (have_video) {
         video_idle_present();
     }
     if (have_sound && blanks != sound_blanks) {
-        if (!sound_frozen) {
-            ULONGLONG before = KeQueryPerformanceCounter();
+        ULONGLONG before = KeQueryPerformanceCounter();
 
-            xbox_sound_blanks(blanks - sound_blanks);
-            before = KeQueryPerformanceCounter() - before;
-            sound_total_ticks += before;
-            if (before > sound_most_ticks) {
-                sound_most_ticks = before;
-            }
+        xbox_sound_blanks(blanks - sound_blanks);
+        before = KeQueryPerformanceCounter() - before;
+        sound_total_ticks += before;
+        if (before > sound_most_ticks) {
+            sound_most_ticks = before;
         }
         sound_blanks = blanks;
     }
@@ -2427,7 +2439,7 @@ static void blank_chores(void)
             unsigned long long tsc = __builtin_ia32_rdtsc(), qpc = KeQueryPerformanceCounter();
             unsigned total = 0, k, best[3] = {0, 0, 0};
 
-            for (k = 0; k < 32; k++) {
+            for (k = 0; k < HOST_CALL_KINDS; k++) {
                 total += host_calls[k];
                 if (host_calls[k] > host_calls[best[2]]) {
                     best[2] = k;
@@ -2663,70 +2675,6 @@ void fault_report(ULONG *frame)
     halt("stopped at the fault");
 }
 
-/* HOST_BREAK=SYMBOL or SYMBOL+OFFSET, of 1ST_READ.BIN: a watch on the four
- * bytes there by the CPU's debug registers, as the PC host's HOST_BREAK.
- * each write traps after it, and the log names the writer and the word as
- * written, 64 times at most. the trap comes on whatever stack the writer
- * has, so its report runs on one of its own */
-static ULONG watch_address;
-static unsigned watch_hits;
-static char watch_stack[0x4000] __attribute__((aligned(16)));
-char *watch_stack_top = watch_stack + sizeof watch_stack;
-
-void watch_report(ULONG *frame)
-{
-    /* pushal's eight registers, then eip, cs and eflags */
-    __asm__ volatile("xorl %%eax, %%eax; movl %%eax, %%db6" : : : "eax");
-    if (watch_hits < 64) {
-        watch_hits++;
-        logf_("host: write %u to 0x%08lx: it holds %08lx now, blank %u\n", watch_hits, watch_address,
-              *(volatile ULONG *)watch_address, blanks);
-        report("  written before", frame[8]);
-        report("  called from", ((ULONG *)frame[2])[1]);
-    }
-}
-
-void watch_trap(void);
-__asm__(".text\n"
-        ".globl _watch_trap\n"
-        "_watch_trap:\n"
-        "    pushal\n"
-        "    cld\n"
-        "    movl %esp, %esi\n"
-        "    movl _watch_stack_top, %esp\n"
-        "    pushl %esi\n"
-        "    call _watch_report\n"
-        "    movl %esi, %esp\n"
-        "    popal\n"
-        "    iret\n");
-
-static void set_gate(int vector, void (*handler)(void));
-
-static void watch_open(void)
-{
-    const char *what = setting("HOST_BREAK");
-    char name[96];
-    const char *plus;
-    ULONG address;
-
-    if (what == NULL) {
-        return;
-    }
-    plus = strchr(what, '+');
-    snprintf(name, sizeof name, "%.*s", plus != NULL ? (int)(plus - what) : (int)strlen(what), what);
-    address = symbol_address(&main_symbols, name);
-    if (address == 0) {
-        logf_("host: HOST_BREAK: 1st_read has no %s\n", name);
-        return;
-    }
-    watch_address = (address + (plus != NULL ? strtoul(plus + 1, NULL, 0) : 0)) & ~3ul;
-    set_gate(1, watch_trap);
-    /* DR0 the address; DR7: its enables, a write, four bytes */
-    __asm__ volatile("movl %0, %%db0" : : "r"(watch_address));
-    __asm__ volatile("movl %0, %%db7" : : "r"(0x000d0303ul));
-    logf_("host: watching 0x%08lx for writes: it holds %08lx\n", watch_address, *(volatile ULONG *)watch_address);
-}
-
 static void set_gate(int vector, void (*handler)(void))
 {
     struct {
@@ -2765,6 +2713,7 @@ static unsigned fpu_as_console(void)
     csr |= 0x6000u | 0x8000u | (0x0040u & mask);
     csr &= mask;
     __asm__ volatile("ldmxcsr %0" : : "m"(csr));
+    game_csr = csr;
     {
         /* the x87's too, for the doubles FIPR's and FTRV's sums take
          * (xbox/include/sse/sh4_sse.h), as Flycast's SSE2 takes them under the
@@ -2783,8 +2732,6 @@ static DWORD __stdcall run_game(LPVOID unused)
     (void)unused;
     game_thread = KeGetCurrentThread();
     profiling = setting("HOST_PROFILE") != NULL && strtoul(setting("HOST_PROFILE"), NULL, 10) != 0;
-    /* the movies are off for now, as each ends as it starts (movie.c's
-     * port_movie_skip): HOST_MOVIES=1 plays them */
     {
         /* the port's counts with the profile, its log lines every 60
          * frames too (port.h's port_profile, bits 0 to 2), and the times
@@ -2797,30 +2744,18 @@ static DWORD __stdcall run_game(LPVOID unused)
         logf_("host: reports on Back %s, the log written at a fault or a stall %s, every 10 seconds %s\n",
               report_on ? "on" : "off", crash_log ? "on" : "off", log_file ? "on" : "off");
     }
-    /* the port's figures on the screen (port.h's port_overlay).
-     * HOST_DEBUG_PAGE=N: the game's own debug page, 1 its
-     * collisions' and particles' times, 2 the drawer's counts, 3 the
-     * sound's slots */
-    /* on unless HOST_OVERLAY=0, so that a host.txt without the line, or
-     * none, still shows them */
+    /* the port's figures on the screen (port.h's port_overlay) */
+    /* off unless HOST_OVERLAY=1, so that a host.txt without the line, or
+     * none, shows the game's picture alone */
     {
         ULONG overlay = symbol_address(&main_symbols, "port_overlay");
-        int on = setting("HOST_OVERLAY") == NULL || strtoul(setting("HOST_OVERLAY"), NULL, 10) != 0;
+        int on = setting("HOST_OVERLAY") != NULL && strtoul(setting("HOST_OVERLAY"), NULL, 10) != 0;
 
         if (overlay != 0) {
             *(volatile int *)overlay = on;
         }
         logf_("host: the figures on the screen are %s%s\n", on ? "on" : "off",
               overlay == 0 ? ", but the game's images have no port_overlay: they are older than this host" : "");
-    }
-    /* HOST_VERTEX_CHECK=1: video.c's check of the models' vertices, and
-     * the drawer's full sum at each kept hit (render.c's port_keep_check) */
-    if (setting("HOST_VERTEX_CHECK") != NULL && setting("HOST_VERTEX_CHECK")[0] == '1') {
-        ULONG keep_check = symbol_address(&main_symbols, "port_keep_check");
-
-        if (keep_check != 0) {
-            *(volatile int *)keep_check = 1;
-        }
     }
     /* the settings as read, for a host.txt that isn't the one meant */
     {
@@ -2834,43 +2769,45 @@ static DWORD __stdcall run_game(LPVOID unused)
             line = strchr(line, '\0') + 1;
         }
     }
-    if (setting("HOST_DEBUG_PAGE") != NULL) {
-        ULONG page = symbol_address(&main_symbols, "debug_page");
-
-        if (page != 0) {
-            *(volatile int *)page = (int)strtoul(setting("HOST_DEBUG_PAGE"), NULL, 10);
-        }
-    }
-    /* HOST_GPU_MODELS=N: port.h's port_gpu_models, 0 for the game's drawer
-     * to project every model itself, 1 for the host to take the opaque
-     * meshsets alone */
-    if (setting("HOST_GPU_MODELS") != NULL) {
-        ULONG gpu = symbol_address(&main_symbols, "port_gpu_models");
-
-        if (gpu != 0) {
-            *(volatile int *)gpu = (int)strtoul(setting("HOST_GPU_MODELS"), NULL, 10);
-        }
-    }
-    /* HOST_60FPS=1: the GCC port's experimental 60 frames a second
-     * (gcc/src/system/port.h's port_toggles[TOGGLE_FAST], which L, R and
-     * the d-pad's down flip in play): a stage's frame split into two
-     * pictures, in play only and where gcc/src/system/pace.c allows it */
-    if (setting("HOST_60FPS") != NULL && strtoul(setting("HOST_60FPS"), NULL, 10) != 0) {
+    /* the port's toggles (src/system/port.h's port_toggles), which only
+     * host.txt sets on the Xbox: the pad's chord flips none (port_chord).
+     * HOST_WIDESCREEN: 16:9, the picture squeezed for a widescreen TV
+     * (TOGGLE_WIDE). 0 is 4:3; 1 16:9; 2, and a host.txt without the line,
+     * the dashboard's choice, the encoder's VIDEO_WIDESCREEN (letterbox is
+     * 4:3 here). 720p is 16:9 whatever it says (below). HOST_60FPS=1: the experimental 60 frames a second
+     * (TOGGLE_FAST), a stage's frame split into two pictures, in play only
+     * and where src/system/pace.c allows it. each is marked chosen, on or
+     * off: else a save's load (src/save/save.c's) puts back the save's own
+     * state */
+    {
         ULONG toggles = symbol_address(&main_symbols, "port_toggles");
+        ULONG chosen = symbol_address(&main_symbols, "port_chosen");
+        int dashboard = (XVideoGetEncoderSettings() & VIDEO_WIDESCREEN) != 0;
+        unsigned long asked = setting("HOST_WIDESCREEN") != NULL ? strtoul(setting("HOST_WIDESCREEN"), NULL, 10) : 2;
+        int wide = asked == 2 ? dashboard : asked != 0;
+        int fast = setting("HOST_60FPS") != NULL && strtoul(setting("HOST_60FPS"), NULL, 10) != 0;
 
-        if (toggles != 0) {
-            ((volatile int *)toggles)[2] = 1;
+        if (toggles != 0 && chosen != 0) {
+            ((volatile int *)toggles)[1] = wide;
+            ((volatile int *)chosen)[1] = 1;
+            ((volatile int *)toggles)[2] = fast;
+            ((volatile int *)chosen)[2] = 1;
         }
-        logf_("host: 60 frames a second %s\n", toggles != 0 ? "on" : "asked for, but the images have no port_toggles");
+        logf_("host: 16:9 %s (HOST_WIDESCREEN=%lu; the dashboard's is %s), 60 frames a second %s%s\n",
+              wide ? "on" : "off", asked, dashboard ? "on" : "off",
+              fast ? "on" : "off",
+              toggles != 0 && chosen != 0 ? "" : ", but the images have no port_toggles or port_chosen");
     }
-    if (setting("HOST_MOVIES") == NULL || packs[PACK_MOVIES].count == 0) {
+    /* the movies play where D:\movies.pak holds them. HOST_MOVIES=0, or no
+     * pack, makes each end as it starts (movie.c's port_movie_skip) */
+    if (packs[PACK_MOVIES].count == 0 ||
+        (setting("HOST_MOVIES") != NULL && strtoul(setting("HOST_MOVIES"), NULL, 10) == 0)) {
         ULONG skip = symbol_address(&main_symbols, "port_movie_skip");
 
         if (skip != 0) {
             *(volatile int *)skip = 1;
         }
     }
-    watch_open();
     logf_("host: running main at 0x%08lx, MXCSR 0x%04x\n", (ULONG)game_main, fpu_as_console());
     KeRaiseIrqlToDpcLevel();
     game_main();
@@ -2938,24 +2875,14 @@ int main(void)
         halt("can't load 1st_read");
     }
     read_images();
-    if (setting("HOST_AUDIO_TEST") != NULL) {
-        if (audio_open() == 0) {
-            audio_test();
-        }
-        halt("the audio test is done");
-    }
     pads_open();
-    /* the AICA, on the APU; HOST_SILENT=1 leaves it out, its registers
-     * reading 0, which hangs the game's ADX streams. the sound opens first:
-     * video takes what memory is left for its textures */
-    have_sound = setting("HOST_SILENT") == NULL && xbox_sound_open(sound_ram_kernel) == 0;
-    if (have_sound && setting("HOST_STREAM_PROBE") != NULL) {
-        aica_apu_probe(1);
-    }
+    /* the AICA, on the APU. the sound opens first: video takes what memory
+     * is left for its textures */
+    have_sound = xbox_sound_open(sound_ram_kernel) == 0;
     have_video = setting("HOST_HEADLESS") == NULL && video_open() == 0;
     if (have_video && video_hd()) {
-        /* 720p's picture is 16:9: the port's own (port_toggles[TOGGLE_WIDE],
-         * which the overlay's switch still flips), drawn into the game's 640
+        /* 720p's picture is 16:9, whatever HOST_WIDESCREEN says: the port's
+         * own (port_toggles[TOGGLE_WIDE]), drawn into the game's 640
          * by 480 as for a TV that stretches it, which the host's scale to
          * 1280 by 720 does */
         ULONG toggles = symbol_address(&main_symbols, "port_toggles");
@@ -2965,14 +2892,8 @@ int main(void)
         }
         logf_("host: 720p: 16:9 %s\n", toggles != 0 ? "on" : "asked for, but the images have no port_toggles");
     }
-    /* HOST_BLANK_LOCK=0 keeps the clock's blanks */
-    blank_from_display = have_video && video_blank_locked() &&
-                         (setting("HOST_BLANK_LOCK") == NULL || strtoul(setting("HOST_BLANK_LOCK"), NULL, 10) != 0);
+    blank_from_display = have_video && video_blank_locked();
     logf_("host: the blanks are %s\n", blank_from_display ? "the display's" : "the clock's");
-    if (have_video && setting("HOST_VIDEO_TEST") != NULL) {
-        video_test();
-        halt("the video test is done");
-    }
     pad_script = setting("HOST_PADS");
     pokes = setting("HOST_POKE");
     watch = setting("HOST_WATCH");

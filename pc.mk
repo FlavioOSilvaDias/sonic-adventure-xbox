@@ -249,14 +249,28 @@ $(PC_PORT_OBJ): build/pc/port/%.o: xbox/port/%.c xbox/port/host.h xbox/port/port
 	$(Q)$(call pc,$(PORT_INC))
 -include $(PC_PORT_OBJ:.o=.d)
 
+# libmpeg2's decoder (xbox/third_party/libmpeg2/), the movies' MPEG video
+# (xbox/port/movie.c), which links into 1ST_READ.BIN's image with the port
+# layer. vendored C, at -O2 and without the game's warnings, as freestanding
+# as the port: the SDK's stdlib.h and string.h, with NONMATCHING's size_t,
+# and port/'s inttypes.h
+PC_MPEG2_C := $(addprefix xbox/third_party/libmpeg2/,alloc.c header.c decode.c slice.c motion_comp.c idct.c \
+	motion_comp_mmx.c idct_mmx.c cpu_accel.c cpu_state.c)
+PC_MPEG2_OBJ := $(PC_MPEG2_C:xbox/third_party/%.c=build/pc/third_party/%.o)
+$(PC_MPEG2_OBJ): build/pc/third_party/%.o: xbox/third_party/%.c $(wildcard xbox/third_party/libmpeg2/*.h) pc.mk
+	@$(call status,clang,$<)
+	$(Q)mkdir -p $(@D) && $(PC_CC) $(PC_TARGET) -O2 -w -DNONMATCHING -DXBOX -Ixbox/third_party/libmpeg2/port \
+		-Isdk/include -c -o $@ $<
+
 # make xbox-pc-test-link links every image for x86 by make dc's spec, with
 # tools/pclink.py, under build/pc/link/, which build/pc/link/report.txt
 # sums up: config/pc.mk's PC_DROPPED out, the port layer into 1st_read, and
 # stubs for what nothing defines yet. make dc must have written the spec
-build/pc/link/report.txt: $(PC_OBJ) $(PC_PORT_OBJ) build/dc/link/spec.txt tools/pclink.py
+build/pc/link/report.txt: $(PC_OBJ) $(PC_PORT_OBJ) $(PC_MPEG2_OBJ) build/dc/link/spec.txt tools/pclink.py
 	@$(call status,link,build/pc/link/)
 	$(Q)python3 tools/pclink.py build/dc/link/spec.txt build/pc/link $(PC_DROPPED:%=--drop '%') \
-		$(PC_SKIPPED:%=--skip %) $(PC_PORT_OBJ:%=--add 1st_read=%) $(PC_STUBBED:%=--stubs %)
+		$(PC_SKIPPED:%=--skip %) $(PC_PORT_OBJ:%=--add 1st_read=%) $(PC_MPEG2_OBJ:%=--add 1st_read=%) \
+		$(PC_STUBBED:%=--stubs %)
 xbox-pc-test-link: build/pc/link/report.txt
 
 # build/pc/disc/: the x86 images as the disc's files, by tools/pcdisc.py,
@@ -265,6 +279,20 @@ xbox-pc-test-link: build/pc/link/report.txt
 # xbox-pc-test-run write it first. make xbox-pc-test-host builds the PC's host, a 32-bit Linux program, with the system's C compiler.
 # the game calls it with the 4-byte stack alignment config/pc.mk builds for,
 # so each of its functions aligns its own stack
+# the port's images link by make dc's spec, which only make dc's link
+# writes, and which make reads dc.mk for only where a goal names dc. where
+# it's missing, a make of its own runs make dc. make xbox and make
+# xbox-disc run make dc first themselves, which keeps the spec current
+build/dc/link/spec.txt:
+	$(Q)$(MAKE) --no-print-directory dc
+
+# the whole disc, build/disc/, which the PC host and make xbox's packs read,
+# extracted once from orig/'s .gdi by the tree's gdi
+build/disc/.extracted: | build/gdi
+	$(Q)[ -n $(call quoted,$(GDI_IMAGE)) ] || { echo "orig/ has no .gdi: copy your disc's .gdi and tracks there"; exit 1; }
+	@$(call status,gdi,build/disc)
+	$(Q)rm -rf build/disc && build/gdi extract $(call quoted,$(GDI_IMAGE)) build/disc && touch $@
+
 build/pc/disc/images.txt: build/pc/link/report.txt tools/pcdisc.py tools/images.py build/prskit
 	@$(call status,disc,build/pc/disc/)
 	$(Q)python3 tools/pcdisc.py build/pc/link build/pc/disc
@@ -276,7 +304,7 @@ build/pc/disc/images.txt: build/pc/link/report.txt tools/pcdisc.py tools/images.
 PC_FLYCAST := xbox/third_party/flycast
 PC_FLYCAST_SOURCES := $(addprefix $(PC_FLYCAST)/core/hw/,aica/aica.cpp aica/aica_if.cpp aica/aica_mem.cpp \
 	aica/sgc_if.cpp aica/dsp.cpp aica/dsp_interp.cpp aica/dsp_x86.cpp arm7/arm7.cpp arm7/arm_mem.cpp) \
-	xbox/host/pc/sound.cpp xbox/host/pc/dsp_check.cpp
+	xbox/host/pc/sound.cpp
 PC_FLYCAST_OBJECTS := $(patsubst %.cpp,build/pc/host_sound/%.o,$(PC_FLYCAST_SOURCES))
 PC_CXX ?= clang++
 build/pc/host_sound/%.o: %.cpp $(wildcard $(PC_FLYCAST)/shim/*.h $(PC_FLYCAST)/shim/*/*.h $(PC_FLYCAST)/shim/*/*/*.h \
@@ -312,17 +340,23 @@ build/pc/sndreplay$(SNDREPLAY_NAME): $(SNDREPLAY_SOURCES) xbox/host/xbox/aica_ch
 sndreplay: build/pc/sndreplay$(SNDREPLAY_NAME)
 
 # make xbox-pc-test-run runs the game on the PC, from build/disc/, the disc's files,
-# which make extracts from the .gdi in orig/
-xbox-pc-test-run: build/pc/disc/images.txt build/pc/host
+# which make extracts from the .gdi in orig/ where they aren't yet
+xbox-pc-test-run: build/pc/disc/images.txt build/pc/host build/disc/.extracted
 	$(Q)build/pc/host build/pc/link build/pc/disc build/disc
 
 # make xbox builds the Xbox's host and the console's folder, build/xbox/iso/,
 # for a transfer to a console's hard disk: default.xbe, host.txt and the
 # packs, of which a build changes modules.pak alone (xbox/host/xbox/run.sh,
 # pack.py). make xbox-disc makes build/xbox/sonic.iso from it as well.
-# XBOX_SETTINGS="KEY=VALUE ..." are host.txt's lines
-xbox: build/pc/disc/images.txt
-	$(Q)xbox/host/xbox/run.sh stage $(XBOX_SETTINGS)
-xbox-disc: build/pc/disc/images.txt
-	$(Q)xbox/host/xbox/run.sh iso $(XBOX_SETTINGS)
+# XBOX_SETTINGS="KEY=VALUE ..." are host.txt's lines. each builds what
+# it needs from a clean tree: make dc's link and spec, the x86 images and
+# the extracted disc
+# the steps run one after another, each a make of its own: make dc and the
+# x86 images both write build/gen/, so built side by side they left the
+# x86 objects older than their sources, and the next build compiled them
+# again
+xbox xbox-disc:
+	$(Q)$(MAKE) --no-print-directory dc
+	$(Q)$(MAKE) --no-print-directory build/pc/disc/images.txt build/disc/.extracted
+	$(Q)xbox/host/xbox/run.sh $(if $(filter xbox-disc,$@),iso,stage) $(XBOX_SETTINGS)
 .PHONY: xbox-pc-test xbox-pc-test-link xbox-pc-test-host xbox-pc-test-run xbox xbox-disc sndreplay

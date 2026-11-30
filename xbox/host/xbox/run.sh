@@ -46,15 +46,7 @@ if [ "$seconds" != stage ] && [ "$seconds" != iso ]; then
     make --no-print-directory build/pc/disc/images.txt
 fi
 
-# the port's patch to nxdk's pbkit (pb_back_buffers: the host draws on its
-# own surfaces and needs two frame buffers, not pbkit's three), applied
-# once to the nxdk checkout: its objects then build anew
-if ! grep -q pb_back_buffers "$NXDK_DIR/lib/pbkit/pbkit.h"; then
-    git -C "$NXDK_DIR" apply "$PWD/xbox/third_party/nxdk-pbkit-back-buffers.patch"
-    rm -f "$NXDK_DIR"/lib/pbkit/*.obj
-    echo "run.sh: xbox/third_party/nxdk-pbkit-back-buffers.patch applied to $NXDK_DIR"
-fi
-# and its fix of a lost swap (pb_vbl_handler retired a frame the ISR never
+# the port's fix to nxdk's pbkit of a lost swap (pb_vbl_handler retired a frame the ISR never
 # swapped in, and the back buffer was the one on the screen: XBOX.md), once
 if ! grep -q pb_lost_swap "$NXDK_DIR/lib/pbkit/pbkit.c"; then
     git -C "$NXDK_DIR" apply "$PWD/xbox/third_party/nxdk-pbkit-lost-swap.patch"
@@ -132,11 +124,15 @@ ln -f xbox/host/xbox/bin/default.xbe build/xbox/textures.pak build/xbox/sounds.p
     # (HOST_REPORT), and a fault, a halt or a stall writes the log
     # (HOST_CRASH_LOG). HOST_PROFILE=1 and HOST_LOG_FILE=1 bring back the
     # profile every 600 blanks, written every 10 seconds. the host shows the
-    # port's figures on the screen itself, unless HOST_OVERLAY=0
+    # port's figures on the screen itself where HOST_OVERLAY=1
     if [ "$stage" = build/xbox/iso ]; then
         for default in HOST_PROFILE=0 HOST_LOG_FILE=0 HOST_REPORT=1 HOST_CRASH_LOG=1; do
             printf '%s\n' "$@" | grep -q "^${default%%=*}=" || echo "$default"
         done
+    else
+        # xemu's emulated CPU is too slow for the movies: a run skips them
+        # unless it says HOST_MOVIES=1
+        printf '%s\n' "$@" | grep -q "^HOST_MOVIES=" || echo "HOST_MOVIES=0"
     fi
     for setting in "$@"; do
         echo "$setting"
