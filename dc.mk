@@ -381,8 +381,8 @@ build/dc/sh4zam/%.o: tools/sh4zam/source/%.c $(GCC_ID) | $(FETCHED)
 # GNU as assembles SH4ZAM's assembly as it is, little-endian under GAS_CHECKS,
 # not GASFLAGS. It pads each section to its alignment, which GASFLAGS'
 # --no-pad-sections would not: make dc's 1ST_READ.BIN and LOADER.BIN hold the
-# 7 NOPs, 14 bytes, that pad .text._shz_memcpy32_sh4_ to a multiple of 32. The
-# assembly includes no file, so it waits for no fetch but its own
+# 15 NOPs, 30 bytes, that pad .text._shz_memcpy128_sh4_ to a multiple of 32.
+# The assembly includes no file, so it waits for no fetch but its own
 build/dc/sh4zam/%.o: tools/sh4zam/source/%.s $(GCC_ID)
 	@$(call status,gas,$<)
 	$(Q)mkdir -p $(@D) && $(SH_ELF)/bin/sh-elf-as $(GAS_CHECKS) --little -o $@ $<
@@ -648,8 +648,8 @@ $(DC_COMPRESSED):
 # DC_CHECKED, for the archive, for each of DC_COMPRESSED and for the
 # toolchain's libgcc.a, whose members make dc's link takes. The lines lie in
 # the order of their paths in the C locale, as SHA256SUMS's do, so two hosts
-# that built the same files under one SH_ELF write the same text, and diff
-# names each file that differs. libgcc.a's path opens with SH_ELF, so under
+# that built the same files from one checkout path and SH_ELF write the same
+# text, and diff names each file that differs. libgcc.a's path opens with SH_ELF, so under
 # another SH_ELF its line names another path, and takes another place in the
 # order. The lines reach sort through a file, not a pipe, which would end
 # with sort's status: the recipe fails where sha256sum can't read a file.
@@ -714,16 +714,9 @@ tools/sh-elf/bin/sh-elf-gcc:
 	$(Q)rm -rf tools/sh-elf && mv tools/sh-elf.part tools/sh-elf
 	$(Q)rm -rf tools/sh-elf.src build/toolchain
 
-# SH4ZAM's library whole: each file of its include/ and source/, and its
-# LICENSE, fetched by itself from the commit SH4ZAM_AT names. SH4ZAM's
-# AGENTS.md, as of its commit ad2f890, accepts a copy only by its third
-# route, a synchronized copy: the whole library, pulled from upstream by a
-# build mechanism that records the commit, with local changes kept to a
-# minimum and sent upstream. The tree makes none of its own: SH4ZAM_AT
-# names a commit of upstream's master, which holds the changes the tree
-# offered upstream. GitHub's archive of a commit holds the same files, but
-# the archive's compressed bytes can change
-SH4ZAM_AT := https://raw.githubusercontent.com/gyrovorbis/sh4zam/d5af8cb4a51c50d1988da62b6bdac7ab9d9b6de2
+# Fetch the complete library by commit and verify each file against its hash.
+# The commit is upstream's v0.11.0: the tree carries no change to SH4ZAM
+SH4ZAM_AT := https://raw.githubusercontent.com/gyrovorbis/sh4zam/64f92d006918b5f99f231bda4264916bbff6b3e0
 $(SH4ZAM): $(if $(UNFETCHED),FORCE)
 	@$(call status,fetch,$@)
 	$(Q)rm -f $(FETCHED) && mkdir -p $(@D) && $(call fetch,$(SH4ZAM_AT)/$(@:tools/sh4zam/%=%),$@)
@@ -732,5 +725,5 @@ $(SH4ZAM): $(if $(UNFETCHED),FORCE)
 # Once every file is in place, FETCHED's recipe removes each other file
 # under tools/sh4zam/, one an earlier pin listed, then writes FETCHED
 $(FETCHED): $(SH4ZAM)
-	$(Q)rm -f $@ $(filter-out $(SH4ZAM) $(FETCHED),$(shell [ ! -d tools/sh4zam ] || find tools/sh4zam -type f))
+	$(Q)rm -f $@ $(filter-out $(SH4ZAM) $(FETCHED),$(shell [ ! -d tools/sh4zam ] || find tools/sh4zam ! -type d))
 	$(Q)mkdir -p $(@D) && $(sh4zam_sums) > $@
