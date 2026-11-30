@@ -267,11 +267,6 @@ static void player_stop_creep(struct task_work *work,
 static void player_slide_along_wall(struct task_work *work,
                                     struct task_motion *motion,
                                     struct player *record);
-#ifdef NONMATCHING
-/* the world objects near the player that its collision takes, where the
- * console's frames held 16 (player_collide_world, player_collide_pinball) */
-#define PLAYER_CANDIDATES 64
-#endif
 static Uint32 player_collide_ground(struct task_work *work,
                                     struct task_motion *motion,
                                     struct player *record);
@@ -4015,6 +4010,16 @@ static Uint32 player_collide_ground(struct task_work *work,
     return player_collide_world(work, motion, record);
 }
 
+/* the world objects player_collide_world and player_collide_pinball can each
+ * list for a step */
+#ifdef NONMATCHING
+/* repairs the overflow their tags name: this side lists four times the
+ * image's 16, and their loops take no object past that */
+#define NEAR_OBJECTS 64
+#else
+#define NEAR_OBJECTS 16
+#endif
+
 static Uint32 player_collide_world(struct task_work *work,
                                    struct task_motion *motion,
                                    struct player *record)
@@ -4023,18 +4028,8 @@ static Uint32 player_collide_world(struct task_work *work,
     NJS_VECTOR normal;
     NJS_VECTOR position;
     NJS_POINT3 old_pos;
-    /* @bug memory: candidates takes each world object the sweep gets
-     * near, world_count of them, which reaches WORLD_OBJECTS, into 16
-     * slots, past which it writes over the frame. this side keeps
-     * PLAYER_CANDIDATES and takes no more: because past 16 the frame's
-     * return address is written over, and the game returns to address 0 */
-#ifdef NONMATCHING
-    struct world_object candidates[PLAYER_CANDIDATES];
-    struct world_object sorted[PLAYER_CANDIDATES];
-#else
-    struct world_object candidates[16];
-    struct world_object sorted[16];
-#endif
+    struct world_object candidates[NEAR_OBJECTS];
+    struct world_object sorted[NEAR_OBJECTS];
     struct polygon_ball *ball;
     struct world_object *world;
     struct world_object *entry;
@@ -4123,7 +4118,9 @@ static Uint32 player_collide_world(struct task_work *work,
     count = 0;
     for (i = 0; i < world_count; i++, world++) {
 #ifdef NONMATCHING
-        if (count == PLAYER_CANDIDATES) {
+        /* repairs the overflow the tag below names: this side stops at a
+         * full list */
+        if (count == NEAR_OBJECTS) {
             break;
         }
 #endif
@@ -4148,6 +4145,13 @@ static Uint32 player_collide_world(struct task_work *work,
                 saved = count;
             }
         }
+        /* @bug memory: this writes past candidates' 16 entries once more than
+         * 16 of world_objects' entries pass the tests above (MOV.L R0,@R3 at
+         * 0x8c07786c). the 17th to the 20th land on old_pos, position, normal
+         * and offset, and the 21st on the saved PR, FR12 and FR13: the RTS at
+         * 0x8c078766 then jumps to that entry's flags. the sorts below write
+         * past sorted the same way, into candidates (MOV.L R1,@R3 at
+         * 0x8c077a10 and 0x8c077ab0) */
         candidates[count] = *world;
         count++;
         if (world->flags & WORLD_NO_SLOPE) {
@@ -6097,18 +6101,8 @@ static Uint32 player_collide_pinball(struct task_work *work,
     NJS_VECTOR normal;
     NJS_VECTOR position;
     NJS_POINT3 old_pos;
-    /* @bug memory: candidates takes each world object the sweep gets
-     * near, world_count of them, which reaches WORLD_OBJECTS, into 16
-     * slots, past which it writes over the frame. this side keeps
-     * PLAYER_CANDIDATES and takes no more: because past 16 the frame's
-     * return address is written over, and the game returns to address 0 */
-#ifdef NONMATCHING
-    struct world_object candidates[PLAYER_CANDIDATES];
-    struct world_object sorted[PLAYER_CANDIDATES];
-#else
-    struct world_object candidates[16];
-    struct world_object sorted[16];
-#endif
+    struct world_object candidates[NEAR_OBJECTS];
+    struct world_object sorted[NEAR_OBJECTS];
     NJS_PLANE plane;
     NJS_POINT3 point;
     struct world_object swap;
@@ -6179,7 +6173,9 @@ static Uint32 player_collide_pinball(struct task_work *work,
     count = 0;
     for (i = 0; i < world_count; i++, world++) {
 #ifdef NONMATCHING
-        if (count == PLAYER_CANDIDATES) {
+        /* repairs the overflow the tag below names: this side stops at a
+         * full list */
+        if (count == NEAR_OBJECTS) {
             break;
         }
 #endif
@@ -6204,6 +6200,13 @@ static Uint32 player_collide_pinball(struct task_work *work,
                 saved = count;
             }
         }
+        /* @bug memory: this writes past candidates' 16 entries once more than
+         * 16 of world_objects' entries pass the tests above (MOV.L R0,@R3 at
+         * 0x8c07c2ac). the 17th to the 20th land on old_pos, position, normal
+         * and offset, and the 21st on the saved PR, FR12 and FR13: the RTS at
+         * 0x8c07cc06 then jumps to that entry's flags. the sorts below write
+         * past sorted the same way, into candidates (MOV.L R1,@R3 at
+         * 0x8c07c410 and 0x8c07c4b0) */
         candidates[count] = *world;
         count++;
     }
