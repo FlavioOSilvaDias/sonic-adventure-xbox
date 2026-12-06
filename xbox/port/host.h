@@ -205,6 +205,17 @@ struct host_api {
      * as it likes, a texture its renderer draws as video_texture's */
     void (*video_movie_frame)(unsigned id, int width, int height, const unsigned char *y_plane,
                               const unsigned char *cb_plane, const unsigned char *cr_plane, int y_stride, int c_stride);
+    /* the normals beside room, video_arena's or video_store's: a word for
+     * each of its vertices, at its index, the model's normal there packed
+     * as host_item's lit vertices' are, which the host's chip reads to move
+     * a vertex's depth along its triangle's plane as it moves the vertex to
+     * its grid of pixels. written as room's vertices are; a host that takes
+     * none gives a null pointer */
+    unsigned *(*video_normals)(const struct host_vertex *room);
+    /* memory of the host's own, which the CPU reads cached, *bytes of it,
+     * for the port's caches: the land's faces (xbox/engine/sa1/model.c's
+     * face_cache). a host with none gives a null pointer */
+    void *(*cache_memory)(unsigned *bytes);
 };
 
 #define HOST (*(struct host_api *const *)HOST_API_SLOT)

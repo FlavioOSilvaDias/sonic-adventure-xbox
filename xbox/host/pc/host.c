@@ -971,7 +971,7 @@ static char host_stack[HOST_STACK_SIZE] __attribute__((aligned(16)));
 char *host_stack_low = host_stack;
 char *host_stack_top = host_stack + HOST_STACK_SIZE;
 void *host_targets[64];
-#define THUNKS 33
+#define THUNKS 35
 
 void host_thunk_leave(void)
 {
@@ -984,7 +984,7 @@ THUNK(0); THUNK(1); THUNK(2); THUNK(3); THUNK(4); THUNK(5); THUNK(6); THUNK(7);
 THUNK(8); THUNK(9); THUNK(10); THUNK(11); THUNK(12); THUNK(13); THUNK(14); THUNK(15);
 THUNK(16); THUNK(17); THUNK(18); THUNK(19); THUNK(20); THUNK(21); THUNK(22); THUNK(23);
 THUNK(24); THUNK(25); THUNK(26); THUNK(27); THUNK(28); THUNK(29); THUNK(30); THUNK(31);
-THUNK(32);
+THUNK(32); THUNK(33); THUNK(34);
 __asm__(".text\n"
         "host_thunk_common:\n"
         "    lock incl host_busy\n"
@@ -1034,13 +1034,13 @@ void host_thunk_0(void), host_thunk_1(void), host_thunk_2(void), host_thunk_3(vo
     host_thunk_15(void), host_thunk_16(void), host_thunk_17(void), host_thunk_18(void), host_thunk_19(void),
     host_thunk_20(void), host_thunk_21(void), host_thunk_22(void), host_thunk_23(void), host_thunk_24(void),
     host_thunk_25(void), host_thunk_26(void), host_thunk_27(void), host_thunk_28(void), host_thunk_29(void),
-    host_thunk_30(void), host_thunk_31(void), host_thunk_32(void);
+    host_thunk_30(void), host_thunk_31(void), host_thunk_32(void), host_thunk_33(void), host_thunk_34(void);
 static void (*const thunks[THUNKS])(void) = {
     host_thunk_0,  host_thunk_1,  host_thunk_2,  host_thunk_3,  host_thunk_4,  host_thunk_5,  host_thunk_6,
     host_thunk_7,  host_thunk_8,  host_thunk_9,  host_thunk_10, host_thunk_11, host_thunk_12, host_thunk_13,
     host_thunk_14, host_thunk_15, host_thunk_16, host_thunk_17, host_thunk_18, host_thunk_19, host_thunk_20,
     host_thunk_21, host_thunk_22, host_thunk_23, host_thunk_24, host_thunk_25, host_thunk_26, host_thunk_27,
-    host_thunk_28, host_thunk_29, host_thunk_30, host_thunk_31, host_thunk_32,
+    host_thunk_28, host_thunk_29, host_thunk_30, host_thunk_31, host_thunk_32, host_thunk_33, host_thunk_34,
 };
 
 /* the AICA's registers, which sound.cpp's AICA serves */
@@ -1252,8 +1252,9 @@ int main(int argc, char **argv)
         }
         to[0] = from[0];
         for (k = 0; k < calls; k++) {
+            /* a call this host hasn't stays null, as host_api says of it */
             host_targets[k] = from[k + 1];
-            to[k + 1] = (void *)thunks[k];
+            to[k + 1] = from[k + 1] != NULL ? (void *)thunks[k] : NULL;
         }
         *(struct host_api **)HOST_API_SLOT = &thunked;
     }

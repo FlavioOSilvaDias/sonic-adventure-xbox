@@ -883,7 +883,7 @@ static unsigned call_kind, call_most_kind, call_most_blank;
  * kinds as the next frame begins (video_begin), and a call of more than
  * 4 ms logs itself, so that a hitch names what it was */
 /* the host_api calls, one kind each, in their order */
-#define HOST_CALL_KINDS 33
+#define HOST_CALL_KINDS 35
 static unsigned long long frame_kind_tsc[HOST_CALL_KINDS];
 static unsigned frame_kind_calls[HOST_CALL_KINDS];
 static unsigned host_names_frame(void);
@@ -894,6 +894,7 @@ static const char *const host_call_names[HOST_CALL_KINDS] = {
     "video_begin", "video_texture", "video_draw", "video_present", "video_fog", "aica_read", "aica_write",
     "video_textures_lost", "movie_memory", "video_vertices", "video_texture_packed", "video_texture_known",
     "vram_commit", "video_store", "video_draw_items", "stats", "video_arena", "video_movie_frame",
+    "video_normals", "cache_memory",
 };
 
 static unsigned long long host_irql_tsc; /* the IRQL's changes, for the profile */
@@ -1019,6 +1020,8 @@ static const unsigned char host_fast[HOST_CALL_KINDS] = {
     [30] = 1, /* stats */
     [31] = 1, /* video_arena */
     [32] = 1, /* video_movie_frame */
+    [33] = 1, /* video_normals */
+    [34] = 1, /* cache_memory */
 };
 
 /* the calls by kind, and the timestamp counts lowering and raising the IRQL
@@ -1250,13 +1253,15 @@ unsigned host_script_now(void)
     return script_now();
 }
 
-/* HOST_PADS=AT:BUTTONS[/X/Y],...: port A's buttons, PDD_DGT_ bits in hex */
+/* HOST_PADS=AT:BUTTONS[/X/Y[/L/R]],...: port A's buttons, PDD_DGT_ bits in
+ * hex, its stick and its triggers, 0 to 255 */
 static const char *pad_script;
 
-static unsigned scripted_buttons(int *x, int *y)
+static unsigned scripted_buttons(int *x, int *y, int *l, int *r)
 {
     const char *at = pad_script;
     unsigned buttons = 0;
+    int script_l = 0, script_r = 0;
 
     while (at != NULL && *at != '\0') {
         char *end;
@@ -1267,14 +1272,23 @@ static unsigned scripted_buttons(int *x, int *y)
         }
         buttons = (unsigned)strtoul(end + 1, &end, 16);
         *x = *y = 128;
+        script_l = script_r = 0;
         if (*end == '/') {
             *x = (int)strtol(end + 1, &end, 10);
             if (*end == '/') {
                 *y = (int)strtol(end + 1, &end, 10);
             }
+            if (*end == '/') {
+                script_l = (int)strtol(end + 1, &end, 10);
+            }
+            if (*end == '/') {
+                script_r = (int)strtol(end + 1, &end, 10);
+            }
         }
         at = *end == ',' ? end + 1 : NULL;
     }
+    *l = script_l > *l ? script_l : *l;
+    *r = script_r > *r ? script_r : *r;
     return buttons;
 }
 
@@ -1449,7 +1463,7 @@ static unsigned raw_pad_read(int port, int *x, int *y, int *l, int *r)
         return ~0u;
     }
     buttons = pad_buttons(x, y, l, r);
-    return buttons | scripted_buttons(x, y);
+    return buttons | scripted_buttons(x, y, l, r);
 }
 
 static void raw_get_date(int fields[7])
@@ -1572,6 +1586,21 @@ static void raw_video_draw_items(const struct host_item *items, int count)
     if (have_video) {
         video_draw_items(items, count);
     }
+}
+
+/* the port's caches' memory (host_api's cache_memory) */
+#define CACHE_MEMORY (512u << 10)
+static unsigned char cache_room[CACHE_MEMORY] __attribute__((aligned(16)));
+
+static void *raw_cache_memory(unsigned *bytes)
+{
+    *bytes = CACHE_MEMORY;
+    return cache_room;
+}
+
+static unsigned *raw_video_normals(const struct host_vertex *room)
+{
+    return have_video ? video_normals(room) : NULL;
 }
 
 static struct host_vertex *raw_video_arena(int *vertices)
@@ -1706,12 +1735,12 @@ static struct host_api api = {
     raw_video_begin, raw_video_texture, raw_video_draw, raw_video_present, raw_video_fog,
     raw_aica_read, raw_aica_write, raw_video_textures_lost, raw_movie_memory, raw_video_vertices,
     raw_video_texture_packed, raw_video_texture_known, raw_vram_commit, raw_video_store, raw_video_draw_items,
-    raw_stats, raw_video_arena, raw_video_movie_frame,
+    raw_stats, raw_video_arena, raw_video_movie_frame, raw_video_normals, raw_cache_memory,
 };
 
 /* every call runs on the host's stack, through a thunk, as on the PC: the
  * game's stacks are as small as the console's */
-#define THUNKS 33
+#define THUNKS 35
 #define HOST_STACK_SIZE 0x100000
 static char host_stack[HOST_STACK_SIZE] __attribute__((aligned(16)));
 char *host_stack_low = host_stack;
@@ -1724,7 +1753,7 @@ THUNK(0); THUNK(1); THUNK(2); THUNK(3); THUNK(4); THUNK(5); THUNK(6); THUNK(7);
 THUNK(8); THUNK(9); THUNK(10); THUNK(11); THUNK(12); THUNK(13); THUNK(14); THUNK(15);
 THUNK(16); THUNK(17); THUNK(18); THUNK(19); THUNK(20); THUNK(21); THUNK(22); THUNK(23);
 THUNK(24); THUNK(25); THUNK(26); THUNK(27); THUNK(28); THUNK(29); THUNK(30); THUNK(31);
-THUNK(32);
+THUNK(32); THUNK(33); THUNK(34);
 __asm__(".text\n"
         "host_thunk_common:\n"
         "    lock incl _host_busy\n"
@@ -1777,13 +1806,13 @@ void host_thunk_0(void), host_thunk_1(void), host_thunk_2(void), host_thunk_3(vo
     host_thunk_15(void), host_thunk_16(void), host_thunk_17(void), host_thunk_18(void), host_thunk_19(void),
     host_thunk_20(void), host_thunk_21(void), host_thunk_22(void), host_thunk_23(void), host_thunk_24(void),
     host_thunk_25(void), host_thunk_26(void), host_thunk_27(void), host_thunk_28(void), host_thunk_29(void),
-    host_thunk_30(void), host_thunk_31(void), host_thunk_32(void);
+    host_thunk_30(void), host_thunk_31(void), host_thunk_32(void), host_thunk_33(void), host_thunk_34(void);
 static void (*const thunks[THUNKS])(void) = {
     host_thunk_0,  host_thunk_1,  host_thunk_2,  host_thunk_3,  host_thunk_4,  host_thunk_5,  host_thunk_6,
     host_thunk_7,  host_thunk_8,  host_thunk_9,  host_thunk_10, host_thunk_11, host_thunk_12, host_thunk_13,
     host_thunk_14, host_thunk_15, host_thunk_16, host_thunk_17, host_thunk_18, host_thunk_19, host_thunk_20,
     host_thunk_21, host_thunk_22, host_thunk_23, host_thunk_24, host_thunk_25, host_thunk_26, host_thunk_27,
-    host_thunk_28, host_thunk_29, host_thunk_30, host_thunk_31, host_thunk_32,
+    host_thunk_28, host_thunk_29, host_thunk_30, host_thunk_31, host_thunk_32, host_thunk_33, host_thunk_34,
 };
 
 /* the blank's interrupt. clock_hook runs first of the kernel's clock
@@ -1966,6 +1995,16 @@ void clock_check(ULONG *frame)
 static const char *pokes;
 static const char *watch;
 static volatile int *watched_mode;
+
+/* whether the game is in a stage, a field or a trial (src/main.h's
+ * GAME_MODE_ACTION, _FIELD, _TRIAL), where video.c puts vertices on the
+ * NV2A's grid; not in the menus */
+int host_in_stage(void)
+{
+    int mode = watched_mode != NULL ? *watched_mode : -1;
+
+    return mode == 4 || mode == 5 || mode == 9;
+}
 static int last_mode = -1;
 static unsigned quit_at;
 static unsigned chores_done;
@@ -2204,6 +2243,7 @@ static void report_host_part(void)
             "video_begin", "video_texture", "video_draw", "video_present", "video_fog", "aica_read", "aica_write",
             "video_textures_lost", "movie_memory", "video_vertices", "video_texture_packed", "video_texture_known",
             "vram_commit", "video_store", "video_draw_items", "stats", "video_arena", "video_movie_frame",
+            "video_normals", "cache_memory",
         };
         static unsigned long long tsc0, qpc0;
         unsigned long long tsc = __builtin_ia32_rdtsc(), qpc = KeQueryPerformanceCounter();
@@ -2913,8 +2953,9 @@ int main(void)
         }
         to[0] = from[0];
         for (k = 0; k < calls; k++) {
+            /* a call this host hasn't stays null, as host_api says of it */
             host_targets[k] = from[k + 1];
-            to[k + 1] = (void *)thunks[k];
+            to[k + 1] = from[k + 1] != NULL ? (void *)thunks[k] : NULL;
         }
         *(struct host_api **)HOST_API_SLOT = &thunked;
     }

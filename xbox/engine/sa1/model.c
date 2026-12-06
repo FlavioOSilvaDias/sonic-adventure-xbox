@@ -1632,15 +1632,260 @@ static void gpu_transform(Float rows[12])
  * ends the run. a translucent run's (depth_row) vertices' depths go to
  * depths, where it isn't null: room for every vertex of the meshset */
 static Uint32 keep_cmp(const NJS_VECTOR *n, Float scale);
+static Uint32 keep_cmp_direction(const NJS_VECTOR *n);
+
+/* a strip's walk for the normals beside its vertices (port_normals_at):
+ * each vertex takes the plane of the triangle it ends, the strip's first
+ * two the first triangle's. the host moves a vertex's depth along that
+ * plane as it puts it on its grid of pixels, right for a triangle whose
+ * three vertices hold its own plane. a strip that bends shares vertices
+ * between planes, which moved a curved wall's depth by more than a poster's
+ * 0.01 units in front of it (Speed Highway): where splitting, a triangle
+ * whose plane isn't its two shared vertices' (FACE_SAME, about 0.08
+ * degrees) takes copies of them that hold its own. a triangle of no area
+ * takes the plane before; a plane of nothing yet takes the next */
+#define FACE_SAME 0.999999F
+/* the land's models take the normals and split; another's normals are 0,
+ * which leaves its depth where the grid moves it: a character or an object
+ * has no decal to lose to, and the faces cost the drawer some milliseconds
+ * a frame (gpu_faces, live_land) */
+static Bool gpu_faces;
+/* a strip's triangles' normals and copies, as gpu_send's walk finds them
+ * before it sends the strip: a longer strip neither takes them nor splits */
+#define FACE_REC 2048
+static Uint32 face_rec[FACE_REC];
+static Uint8 copy_rec[FACE_REC];
+struct face_walk {
+    Float a[4], b[4]; /* the planes the two vertices before hold, and their lengths squared, or 0 */
+};
+
+/* the triangle's normal, not of unit length, and its length squared in
+ * n[3], 0 for a triangle of no area */
+static void face_raw(const NJS_POINT3 *a, const NJS_POINT3 *b, const NJS_POINT3 *c, Float n[4])
+{
+    Float e1x = b->x - a->x, e1y = b->y - a->y, e1z = b->z - a->z;
+    Float e2x = c->x - a->x, e2y = c->y - a->y, e2z = c->z - a->z;
+
+    n[0] = e1y * e2z - e1z * e2y;
+    n[1] = e1z * e2x - e1x * e2z;
+    n[2] = e1x * e2y - e1y * e2x;
+    n[3] = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+}
+
+/* whether held, a plane a vertex holds, is n's within FACE_SAME, or none */
+static Bool face_holds(const Float n[4], const Float held[4])
+{
+    Float dot = n[0] * held[0] + n[1] * held[1] + n[2] * held[2];
+
+    return held[3] == 0.0F || dot * dot >= FACE_SAME * FACE_SAME * n[3] * held[3];
+}
+
+/* the triangle a, b, c that ends a strip's vertex k (2 on): its plane in n,
+ * and whether, where splitting, the two vertices before take copies */
+static Bool face_step(struct face_walk *w, int k, Bool split, const NJS_POINT3 *a, const NJS_POINT3 *b,
+                      const NJS_POINT3 *c, Float n[4])
+{
+    Bool copies = FALSE;
+    int j;
+
+    face_raw(a, b, c, n);
+    if (!(n[3] > 0.0F)) {
+        for (j = 0; j < 4; j++) {
+            n[j] = w->b[j];
+        }
+    } else if (k == 2) {
+        for (j = 0; j < 4; j++) {
+            w->a[j] = w->b[j] = n[j];
+        }
+    } else if (split && (!face_holds(n, w->a) || !face_holds(n, w->b))) {
+        copies = TRUE;
+    }
+    for (j = 0; j < 4; j++) {
+        w->a[j] = copies ? n[j] : w->b[j];
+        w->b[j] = n[j];
+    }
+    return copies;
+}
+
+/* the vertices a polygon of size points from mesh takes in gpu_send, its
+ * copies with it where splitting */
+static int strip_vertices(const NJS_POINT3 *from, const Sint16 *mesh, int size, Bool split)
+{
+    struct face_walk w = {{0.0F, 0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F, 0.0F}};
+    Float n[4];
+    int count = size;
+    int k;
+
+    if (!split || size - 2 > FACE_REC) {
+        return size;
+    }
+    for (k = 2; k < size; k++) {
+        if (face_step(&w, k, TRUE, &from[mesh[k - 2]], &from[mesh[k - 1]], &from[mesh[k]], n)) {
+            count += 2;
+        }
+    }
+    return count;
+}
+
+static Uint32 face_cmp(const Float n[4])
+{
+    NJS_VECTOR v = {n[0], n[1], n[2]};
+
+    return keep_cmp_direction(&v);
+}
+
+/* the land's faces, cached for each meshset in the host's memory
+ * (port_face_memory): its triangles' packed normals and copies, as the
+ * walk finds them where splitting (face_walk), from the first draw on. the
+ * land's models that aren't kept, as those with a meshset whose uvs are
+ * the view's, are written every frame, and the walk took a third of the
+ * drawer's time (Speed Highway). a meshset's entry holds its model's
+ * points and a sum of a few of them, so another stage's data at the same
+ * place misses; a full table or room starts the cache again */
+struct face_entry {
+    const NJS_MESHSET *meshset;
+    const NJS_POINT3 *points;
+    Uint32 check;
+    Uint32 at;   /* in words of the data: its normals, then its copies a byte each */
+    Uint32 tris;
+};
+#define FACE_ENTRIES 4096
+#define FACE_PROBES 8
+static struct face_entry *face_entries;
+static Uint32 *face_data;
+static Uint32 face_words, face_used;
+static Bool face_ready;
+
+static Uint32 face_check(const NJS_MODEL *model, const NJS_MESHSET *meshset)
+{
+    union {
+        Float f;
+        Uint32 u;
+    } a, b;
+    const NJS_POINT3 *last = &model->points[model->nbPoint - 1];
+
+    a.f = model->points[0].x + model->points[0].z;
+    b.f = last->x + last->y;
+    return a.u ^ (b.u * 2654435761u) ^ ((Uint32)model->nbPoint << 16) ^ (Uint32)meshset->nbMesh;
+}
+
+static void face_cache_reset(void)
+{
+    __builtin_memset(face_entries, 0, FACE_ENTRIES * sizeof *face_entries);
+    face_used = 0;
+}
+
+/* strips' meshset's normals, a triangle each, and in *copies its copies:
+ * from the cache, filled where missing. null where there is no cache */
+static const Uint32 *face_cache_get(const NJS_MODEL *model, const struct strips *strips, const Uint8 **copies)
+{
+    const NJS_MESHSET *meshset = strips->meshset;
+    struct face_entry *e = NULL;
+    Uint32 check, hash, tris = 0, words, t = 0;
+    Uint32 *normals;
+    Uint8 *made;
+    const Sint16 *mesh;
+    int polygons, p;
+
+    if (!face_ready) {
+        unsigned bytes;
+        void *room = port_face_memory(&bytes);
+
+        face_ready = TRUE;
+        if (room != NULL && bytes > FACE_ENTRIES * sizeof(struct face_entry) + 4096) {
+            face_entries = room;
+            face_data = (Uint32 *)(face_entries + FACE_ENTRIES);
+            face_words = (Uint32)((bytes - FACE_ENTRIES * sizeof(struct face_entry)) / 4);
+            face_cache_reset();
+        }
+    }
+    if (face_entries == NULL || model->nbPoint == 0) {
+        return NULL;
+    }
+    check = face_check(model, meshset);
+    hash = ((Uint32)meshset >> 2) * 2654435761u >> 20;
+    for (p = 0; p < FACE_PROBES; p++) {
+        struct face_entry *at = &face_entries[(hash + (Uint32)p) & (FACE_ENTRIES - 1)];
+
+        if (at->meshset == meshset && at->points == model->points && at->check == check) {
+            *copies = (const Uint8 *)(face_data + at->at + at->tris);
+            return face_data + at->at;
+        }
+        if (at->meshset == NULL) {
+            e = at;
+            break;
+        }
+    }
+    mesh = meshset->meshes;
+    for (polygons = meshset->nbMesh; polygons != 0; polygons--) {
+        int size = next_polygon_size(strips, &mesh);
+
+        if (size < 3) {
+            break;
+        }
+        tris += (Uint32)size - 2;
+        mesh += size;
+    }
+    words = tris + (tris + 3) / 4;
+    if (e == NULL || face_used + words > face_words) {
+        face_cache_reset();
+        e = &face_entries[hash & (FACE_ENTRIES - 1)];
+        if (words > face_words) {
+            return NULL;
+        }
+    }
+    normals = face_data + face_used;
+    made = (Uint8 *)(normals + tris);
+    mesh = meshset->meshes;
+    for (polygons = meshset->nbMesh; polygons != 0; polygons--) {
+        int size = next_polygon_size(strips, &mesh);
+        struct face_walk w = {{0.0F, 0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F, 0.0F}};
+        Float n[4], packed[4] = {0.0F, 0.0F, 0.0F, 0.0F};
+        Uint32 cmp = 0;
+        int k;
+
+        if (size < 3) {
+            break;
+        }
+        for (k = 2; k < size; k++, t++) {
+            if (size - 2 > FACE_REC) {
+                /* too long to take its faces, as gpu_send's walk */
+                normals[t] = 0;
+                made[t] = 0;
+                continue;
+            }
+            made[t] = (Uint8)face_step(&w, k, TRUE, &model->points[mesh[k - 2]], &model->points[mesh[k - 1]],
+                                       &model->points[mesh[k]], n);
+            if (packed[3] == 0.0F || !face_holds(n, packed)) {
+                cmp = face_cmp(n);
+                packed[0] = n[0], packed[1] = n[1], packed[2] = n[2], packed[3] = n[3];
+            }
+            normals[t] = cmp;
+        }
+        mesh += size;
+    }
+    e->meshset = meshset;
+    e->points = model->points;
+    e->check = check;
+    e->at = face_used;
+    e->tris = tris;
+    face_used += words;
+    *copies = made;
+    return normals;
+}
 
 static int gpu_send(const NJS_MODEL *model, const struct strips *strips, enum uv uv, struct run_vertex *out,
                     int vertex_room, Uint16 *indices, int index_room, int *index_count, const Float *depth_row,
                     struct run_part *run_parts, int part_room, int *part_total, const Float *lit_scale,
-                    Float *depths, const Uint8 *safe)
+                    Float *depths, const Uint8 *safe, Bool split)
 {
     const NJS_POINT3 *from = model->points;
     const Sint16 *mesh = strips->meshset->meshes;
     const NJS_TEX *vertuv = uv == MESH_UV ? &strips->meshset->vertuv->tex : NULL;
+    Uint32 *normals_out = port_normals_at(out);
+    const Uint8 *cached_copies = NULL;
+    const Uint32 *cached = normals_out != NULL && gpu_faces ? face_cache_get(model, strips, &cached_copies) : NULL;
+    Uint32 tri = 0; /* the strip's first triangle in the meshset's */
     int sent = 0;
     int named = 0;
     int made = 0;
@@ -1651,15 +1896,55 @@ static int gpu_send(const NJS_MODEL *model, const struct strips *strips, enum uv
         Float nearest = 1.0e30F;
         int strip_first = named;
         int before = -1, last = -1; /* the points of the two vertices before */
+        int slot_a = -1, slot_b = -1; /* their slots in out */
+        int slot = sent; /* the next free one */
+        struct run_vertex held_a, held_b; /* what they hold */
+        struct face_walk walk = {{0.0F, 0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F, 0.0F}};
         int k;
+        Bool faces_here = normals_out != NULL && gpu_faces && size - 2 <= FACE_REC;
+        int count = size; /* the strip's vertices, its copies with them */
 
-        if (size < 3 || sent + size > vertex_room || named + (size - 2) * 3 > index_room ||
+        if (size < 3) {
+            break;
+        }
+        const Uint32 *rec_normals = face_rec;
+        const Uint8 *rec_copies = copy_rec;
+
+        if (faces_here && cached != NULL) {
+            /* the cache's (face_cache_get) */
+            rec_normals = cached + tri;
+            rec_copies = cached_copies + tri;
+            for (k = 0; split && k < size - 2; k++) {
+                count += rec_copies[k] ? 2 : 0;
+            }
+        } else if (faces_here) {
+            /* the strip's walk, once (face_walk). a plane is packed once
+             * for the triangles after it that hold it */
+            Float n[4], packed[4] = {0.0F, 0.0F, 0.0F, 0.0F};
+            Uint32 cmp = 0;
+
+            for (k = 2; k < size; k++) {
+                copy_rec[k - 2] = (Uint8)face_step(&walk, k, split, &from[mesh[k - 2]], &from[mesh[k - 1]],
+                                                   &from[mesh[k]], n);
+                if (packed[3] == 0.0F || !face_holds(n, packed)) {
+                    cmp = face_cmp(n);
+                    packed[0] = n[0], packed[1] = n[1], packed[2] = n[2], packed[3] = n[3];
+                }
+                face_rec[k - 2] = cmp;
+                count += copy_rec[k - 2] ? 2 : 0;
+            }
+        }
+        tri += (Uint32)size - 2;
+        if (sent + count > vertex_room || named + (size - 2) * 3 > index_room ||
             (depth_row != NULL && made >= part_room)) {
             break;
         }
         for (k = 0; k < size; k++) {
             int index = *mesh++;
-            struct run_vertex *v = &out[sent + k];
+            int cur = slot++;
+            /* built here and stored whole: out is memory the CPU reads
+             * uncached, so the copies (face_walk) come from these */
+            struct run_vertex built, *v = &built;
 
             v->x = from[index].x;
             v->y = from[index].y;
@@ -1676,7 +1961,7 @@ static int gpu_send(const NJS_MODEL *model, const struct strips *strips, enum uv
                 /* and each vertex's, for the sort by triangle, where the
                  * caller gave room for all of them */
                 if (depths != NULL) {
-                    depths[sent + k] = z;
+                    depths[cur] = z;
                 }
             }
             v->u = 0.0F;
@@ -1694,15 +1979,49 @@ static int gpu_send(const NJS_MODEL *model, const struct strips *strips, enum uv
                 v->base &= 0xff000000u;
                 v->offset = keep_cmp(&model->normals[index], *lit_scale);
             }
+            if (normals_out != NULL && !faces_here) {
+                normals_out[cur] = 0;
+            } else if (normals_out != NULL && k >= 2) {
+                /* the normal beside it (face_walk): not the model's
+                 * normals, which a smooth model bends from its faces: at its
+                 * outline, nearly side-on to the eye, they moved the depth
+                 * by half its rhw (Knuckles flickered) */
+                Uint32 cmp = rec_normals[k - 2];
+
+                if (split && rec_copies[k - 2]) {
+                    /* the two before again, holding this plane */
+                    out[slot] = held_a;
+                    out[slot + 1] = held_b;
+                    if (depths != NULL) {
+                        depths[slot] = depths[slot_a];
+                        depths[slot + 1] = depths[slot_b];
+                    }
+                    slot_a = slot;
+                    slot_b = slot + 1;
+                    slot += 2;
+                    normals_out[slot_a] = cmp;
+                    normals_out[slot_b] = cmp;
+                }
+                normals_out[cur] = cmp;
+                if (k == 2) {
+                    normals_out[slot_a] = cmp;
+                    normals_out[slot_b] = cmp;
+                }
+            }
+            out[cur] = built;
             /* a split model's run takes only the triangles whose three
              * points the host can take: the clipped send draws the rest */
             if (k >= 2 && (safe == NULL || (safe[before] && safe[last] && safe[index]))) {
-                indices[named++] = (Uint16)(sent + k - 2 + (k & 1));
-                indices[named++] = (Uint16)(sent + k - 1 - (k & 1));
-                indices[named++] = (Uint16)(sent + k);
+                indices[named++] = (Uint16)((k & 1) ? slot_b : slot_a);
+                indices[named++] = (Uint16)((k & 1) ? slot_a : slot_b);
+                indices[named++] = (Uint16)cur;
             }
             before = last;
             last = index;
+            slot_a = slot_b;
+            slot_b = cur;
+            held_a = held_b;
+            held_b = built;
         }
         if (depth_row != NULL && named > strip_first) {
             /* the strip is a part, sorted by its nearest vertex */
@@ -1711,7 +2030,7 @@ static int gpu_send(const NJS_MODEL *model, const struct strips *strips, enum uv
             run_parts[made].rhw_near = nearest > 0.0F ? 1.0F / nearest : 1.0e30F;
             made++;
         }
-        sent += size;
+        sent = slot;
     }
     *index_count = named;
     *part_total = made;
@@ -1725,10 +2044,14 @@ static int gpu_send(const NJS_MODEL *model, const struct strips *strips, enum uv
  * and whole the next frame. because that flickered where a frame filled the
  * arena, such a meshset goes through its list, whole. a polygon of fewer than
  * three points ends gpu_send's run, so it ends the count too */
-static Bool gpu_fits(const struct strips *strips, int vertex_room, int index_room, int part_room, int *wanted)
+static Bool gpu_fits(const struct strips *strips, const NJS_POINT3 *from, int vertex_room, int index_room,
+                     int part_room, int *wanted, Bool *split)
 {
     const Sint16 *mesh = strips->meshset->meshes;
     int vertices = 0;
+    int copied = 0; /* with the copies of a split (face_walk) */
+
+    (void)from;
     int indices = 0;
     int parts = 0;
     int polygons;
@@ -1739,10 +2062,20 @@ static Bool gpu_fits(const struct strips *strips, int vertex_room, int index_roo
         if (size < 3) {
             break;
         }
+        /* a split's most: copies of two vertices for each triangle after
+         * the first */
+        copied += size - 2 <= FACE_REC ? size + 2 * (size - 3) : size;
         mesh += size;
         vertices += size;
         indices += (size - 2) * 3;
         parts++;
+    }
+    /* split where the room holds a split's most: the walk, which would
+     * count the copies, runs once, in gpu_send. only the land splits
+     * (gpu_faces) */
+    *split = *split && copied <= vertex_room;
+    if (*split) {
+        vertices = copied;
     }
     *wanted = vertices;
     return vertices <= vertex_room && indices <= index_room && (part_room < 0 || parts <= part_room);
@@ -1954,6 +2287,16 @@ static Uint32 keep_cmp(const NJS_VECTOR *n, Float scale)
 
     return keep_cmp_field(n->x * inv, 1023, 0x7ff) | keep_cmp_field(n->y * inv, 1023, 0x7ff) << 11 |
            keep_cmp_field(n->z * inv, 511, 0x3ff) << 22;
+}
+
+/* normal n's direction as the NV2A's CMP: over its largest component */
+static Uint32 keep_cmp_direction(const NJS_VECTOR *n)
+{
+    Float most = __builtin_fabsf(n->x);
+
+    most = __builtin_fabsf(n->y) > most ? __builtin_fabsf(n->y) : most;
+    most = __builtin_fabsf(n->z) > most ? __builtin_fabsf(n->z) : most;
+    return most > 0.0F ? keep_cmp(n, most) : 0;
 }
 
 static Bool keep_signature(const NJS_MODEL *model, Uint32 *signature)
@@ -2199,8 +2542,8 @@ static int keep_count(const NJS_MODEL *model, struct keep_set sets[KEEP_SETS])
             if (size < 3) {
                 break;
             }
+            count += strip_vertices(model->points, mesh, size, port_takes_normals() && gpu_faces);
             mesh += size;
-            count += size;
         }
         if (count > 0xffff || total + count > KEEP_MOST_VERTICES) {
             return 0;
@@ -2414,6 +2757,7 @@ static void gpu_draw(const NJS_MODEL *model, Float rhw_near, Float rhw_mid, enum
          * meshset's vertices, as gpu_fits counts them */
         Float *depths = NULL;
         int fit_vertices = 0;
+        Bool arena_split = FALSE; /* the run's strips split where they bend (gpu_fits) */
         struct vertex *sq;
         struct vertex *start;
 
@@ -2453,7 +2797,7 @@ static void gpu_draw(const NJS_MODEL *model, Float rhw_near, Float rhw_mid, enum
                 int unused = 0;
                 int sent = gpu_send(model, &strips, uv, kept_vertices + sets[set].first, sets[set].count,
                                     kept_indices + sets[set].first * 3, sets[set].count * 3, &index_count, NULL, NULL,
-                                    0, &unused, lit && !keep_unlit(drawn) ? &lit_scale : NULL, NULL, NULL);
+                                    0, &unused, lit && !keep_unlit(drawn) ? &lit_scale : NULL, NULL, NULL, TRUE);
 
                 sets[set].count = (Uint16)sent;
                 sets[set].indices = (Uint32)index_count;
@@ -2510,10 +2854,13 @@ static void gpu_draw(const NJS_MODEL *model, Float rhw_near, Float rhw_mid, enum
             int part_room = -1;
             int wanted;
 
+            /* an opaque run's strips split where they bend: a translucent
+             * run's depths (gpu_parts) lie as its points do */
+            arena_split = !(drawn & NJD_FLAG_USE_ALPHA) && port_takes_normals() && gpu_faces;
             if (drawn & NJD_FLAG_USE_ALPHA) {
                 port_run_parts(&part_room);
             }
-            if (!gpu_fits(&strips, vertex_room, index_room, part_room, &wanted)) {
+            if (!gpu_fits(&strips, model->points, vertex_room, index_room, part_room, &wanted, &arena_split)) {
                 /* begun, not ended: the run's slot stays free. its
                  * vertices count in what the frame wanted of the arena */
                 run = -1;
@@ -2565,7 +2912,7 @@ static void gpu_draw(const NJS_MODEL *model, Float rhw_near, Float rhw_mid, enum
             }
             sent = gpu_send(model, &strips, uv, run_vertices, vertex_room, run_indices, index_room, &index_count,
                             (drawn & NJD_FLAG_USE_ALPHA) ? &rows[8] : NULL, run_parts, part_room, &part_total, NULL,
-                            depths, safe);
+                            depths, safe, arena_split);
             port_run_end(run, sent, index_count, part_total, rows, rhw_near, rhw_mid, serial);
             if (depths != NULL) {
                 port_run_depths_take(run, sent);
@@ -2712,7 +3059,19 @@ static Bool gpu_try(const NJS_MODEL *model, Float reach_scale, Bool get_pointer)
     if (get_pointer) {
         njGetkmPointer();
     }
-    gpu_draw(model, rhw_near, rhw_mid, state, kept, signature, light, NULL);
+    {
+        /* a model built into the store takes the faces, the land's or
+         * another's (gpu_faces): built once, they cost no frame after,
+         * and an object's decal, as the one on Speed Highway's yellow
+         * tanks, lost to its surface as the posters did */
+        Bool faces = gpu_faces;
+
+        if (state == KEEP_BUILD) {
+            gpu_faces = TRUE;
+        }
+        gpu_draw(model, rhw_near, rhw_mid, state, kept, signature, light, NULL);
+        gpu_faces = faces;
+    }
     return TRUE;
 }
 #endif
@@ -2912,9 +3271,12 @@ static void live_land(NJS_MODEL *model)
         }
         return;
     }
+    gpu_faces = TRUE;
     if (gpu_try(model, LAND_REACH, FALSE)) {
+        gpu_faces = FALSE;
         return;
     }
+    gpu_faces = FALSE;
     near_points = project_and_shade(model);
     if (near_points < model->nbPoint) {
         draw_meshes(model, (struct point *)_nj_vertex_buf_, near_points != 0);

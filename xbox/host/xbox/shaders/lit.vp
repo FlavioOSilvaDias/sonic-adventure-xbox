@@ -1,8 +1,8 @@
 !!VP1.1
 # the Xbox host's vertex program for a model it lights (host.h's
 # host_item, video.c's lit runs): shaders/vertex.vp, but that
-# - v[2] is the vertex's normal in the model's space, its offset field read
-#   as the NV2A's CMP, and its base color's RGB is the palette's: the
+# - v[5] is the vertex's normal in the model's space, its offset field read
+#   as the NV2A's CMP (v[2] is its face's, vertex.vp's), and its base color's RGB is the palette's: the
 #   combiners (shaders/lit_NAME.ps) take the base color's RGB from stage 2's
 #   texture and the offset color from stage 3's, the palette's two rows, at
 #   the place TEXCOORD2 and TEXCOORD3 give, and the vertex's colors give
@@ -30,8 +30,43 @@ RCP R10.w, R10.z;
 MUL R10.xy, R10, R10.w;
 MUL R10.w, R10.w, c[75].x;
 MAD R10.w, v[0].z, c[75].y, R10.w;
+# x and y on the NV2A's grid, floored, and rhw moved with them along the
+# triangle's plane (video.c's GRID): the NV2A truncates them to 1/16 of a
+# pixel and keeps the depth, which tilts a triangle; on a wall far off along
+# the view by more than a poster's 0.01 units in front of it. c[78].xy are
+# the game's pixels to the grid's steps, .zw back, and c[7].z a step in the
+# display's pixels; off the grid (the menus, the HUD) a step is so fine
+# that nothing moves. a plane's rhw is linear on the screen, its change a
+# pixel q's x and y over n . (p + u), of the face's normal n, v[2], q =
+# A^-T n of the transform's 3 by 3 A, and u = A^-1 t of its translation,
+# c[85] to c[87]; kept within c[6].w of rhw, for a plane seen edge-on.
+# c[85] and c[86] are 0 for the vertices on the screen, which the CPU put
+# on the grid; c[2].y, added before the floor, keeps them there
+MUL R6.xy, R10, c[78];
+ADD R6.xy, R6, c[2].y;
+EXP R7.y, R6.x;
+ADD R6.x, R6.x, -R7.y;
+EXP R7.y, R6.y;
+ADD R6.y, R6.y, -R7.y;
+MUL o[HPOS].xy, R6, c[7].z;
+MUL R8.xy, R6, c[78].zwzw;
+ADD R8.xy, R8, -R10;
+ADD R9.xyz, v[0], c[87];
+DP3 R9.w, v[2], R9;
+RCP R9.w, R9.w;
+DP3 R5.x, v[2], c[85];
+DP3 R5.y, v[2], c[86];
+MUL R5.xy, R5, R9.w;
+MUL R5.x, R5.x, R8.x;
+MAD R5.x, R5.y, R8.y, R5.x;
+MUL R5.z, R10.w, c[6].w;
+MIN R5.x, R5.x, R5.z;
+MAX R5.x, R5.x, -R5.z;
+ADD R10.w, R10.w, R5.x;
 MAX R0.x, R10.w, c[2].z;
 RCP R0.y, R0.x;
+# the depth: rhw's mapping (video.c's depth_next), its bottom piece under
+# c[6].x, the piece above to the knee, c[1].x, and the piece past it
 MOV o[HPOS].w, R0.y;
 ADD R4.x, R0.x, -c[6].x;
 MUL R1.x, R4.x, c[1].y;
@@ -46,7 +81,6 @@ SLT R1.z, c[1].x, R0.x;
 ADD R1.w, R1.y, -R1.x;
 MAD R1.x, R1.z, R1.w, R1.x;
 MIN o[HPOS].z, R1.x, c[2].x;
-MUL o[HPOS].xy, R10, c[78];
 
 # the texture coordinates
 MUL o[TEX0].xy, v[8], c[3];
@@ -61,16 +95,14 @@ MAD o[TEX1].w, R0.y, c[5].x, c[5].y;
 # the palette's place for the pixel: the normal's dot with the light, as
 # the entry (int)(d * 127.5 + 127.5) of 256 is its texel, the base colors'
 # row and the offset colors'
-DP3 R3.x, v[2], c[76];
+DP3 R3.x, v[5], c[76];
 MAD R3.x, R3.x, c[77].x, c[77].y;
 MOV o[TEX2].x, R3.x;
 MOV o[TEX2].y, c[77].z;
-MOV o[TEX2].z, c[0].y;
-MOV o[TEX2].w, c[0].x;
+MOV o[TEX2].zw, c[3];
 MOV o[TEX3].x, R3.x;
 MOV o[TEX3].y, c[77].w;
-MOV o[TEX3].z, c[0].y;
-MOV o[TEX3].w, c[0].x;
+MOV o[TEX3].zw, c[3];
 
 # the offset color's share, which the combiners take times the palette's:
 # 1 where it counts

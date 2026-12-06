@@ -128,6 +128,7 @@ extern volatile struct kmi_device_extension kmiDeviceExtension;
  * the drawer writes them where the host's graphics chip reads them */
 static struct host_vertex *arena;
 static int arena_room;
+static unsigned *arena_normals; /* the normals beside it (host_api's video_normals), or null */
 #define VERTICES3 arena
 #define VERTICES3_MAX arena_room
 #define INDICES ((Uint16 *)(VERTICES + VERTICES_MAX))
@@ -1130,6 +1131,31 @@ void port_run_depths_take(int run, int vertices)
  * links after the game's own data, so that they move none of it */
 const float port_screen_rows[12] = {1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F};
 
+unsigned *port_normals_at(const struct host_vertex *v);
+
+/* whether the host takes the normals: then a kept model's strips split
+ * where they bend (xbox/engine/sa1/model.c's face_walk) */
+int port_takes_normals(void)
+{
+    return HOST->video_normals != NULL;
+}
+
+/* the host's memory for the drawer's face cache (host_api's cache_memory),
+ * asked for once: null where the host has none */
+void *port_face_memory(unsigned *bytes)
+{
+    static void *room;
+    static unsigned room_bytes;
+    static int asked;
+
+    if (!asked) {
+        asked = 1;
+        room = HOST->cache_memory != NULL ? HOST->cache_memory(&room_bytes) : NULL;
+    }
+    *bytes = room != NULL ? room_bytes : 0;
+    return room;
+}
+
 /* a run for the game's drawer to fill: where its vertices and its
  * triangles' indices go, an index counting from the run's first vertex, and
  * the room for each. its number, for the list's PARA_MODEL, or -1 where the
@@ -1146,6 +1172,7 @@ int port_run_begin(struct host_vertex **vertices, int *vertex_room, unsigned sho
         if (arena == NULL) {
             arena_room = 0;
         }
+        arena_normals = arena != NULL && HOST->video_normals != NULL ? HOST->video_normals(arena) : NULL;
     }
     if (run_count >= RUNS_MAX || vertex3_count >= VERTICES3_MAX || index_count >= INDICES_MAX / 2) {
         full_once("render: the model runs' tables are full: a model's meshsets projected by the drawer");
@@ -1229,6 +1256,7 @@ void port_run_end(int run, int vertices, int indices, int part_total, const floa
 #define KEPT_OLD 300
 static struct host_vertex *store;
 static int store_room;
+static unsigned *store_normals; /* the normals beside it, or null */
 static int kept_ready;
 static Uint16 kept_buckets[KEPT_BUCKETS];
 static Uint16 kept_free = KEPT_NONE;
@@ -1248,6 +1276,19 @@ unsigned port_keep_frame(void)
     return frame_number + 1;
 }
 
+/* where the normal of v, a vertex of the arena or the store, goes: beside
+ * it, as host_api's video_normals says, or null where the host takes none */
+unsigned *port_normals_at(const struct host_vertex *v)
+{
+    if (arena_normals != NULL && v >= arena && v < arena + arena_room) {
+        return arena_normals + (v - arena);
+    }
+    if (store_normals != NULL && v >= store && v < store + store_room) {
+        return store_normals + (v - store);
+    }
+    return NULL;
+}
+
 static void kept_open(void)
 {
     int k;
@@ -1257,6 +1298,7 @@ static void kept_open(void)
     if (store == NULL) {
         store_room = 0;
     }
+    store_normals = store != NULL && HOST->video_normals != NULL ? HOST->video_normals(store) : NULL;
     if (store_room > STORE_MAX) {
         store_room = STORE_MAX;
     }

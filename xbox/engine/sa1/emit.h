@@ -32,6 +32,14 @@ struct run_part {
     Float rhw_near;
 };
 int port_run_begin(struct run_vertex **vertices, int *vertex_room, Uint16 **indices, int *index_room);
+/* where v's normal goes, beside the run's vertices, or null (render.c) */
+Uint32 *port_normals_at(const struct run_vertex *v);
+/* whether the host takes the normals: then a kept model's strips split
+ * where they bend (model.c's face_walk) */
+Bool port_takes_normals(void);
+/* the host's memory for the land's face cache (model.c's face_cache), or
+ * null (render.c) */
+void *port_face_memory(unsigned *bytes);
 struct run_part *port_run_parts(int *room);
 void port_run_end(int run, int vertices, int indices, int part_total, const Float transform[12], Float rhw_near,
                   Float rhw_mid, unsigned serial);
