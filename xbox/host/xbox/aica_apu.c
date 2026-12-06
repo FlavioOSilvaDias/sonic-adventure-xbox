@@ -148,7 +148,12 @@ void aica_apu_stop(int channel)
 
 /* where a playing voice is in its sample, for the channel's model, which
  * goes by it where the sample is a ring the game keeps writing (sgc_if.cpp's
- * Sync): the voice's own offset, in 16-bit samples */
+ * Sync): the voice's own offset, in 16-bit samples. nxdk-audio documents
+ * nxAudioVoiceGetPlaybackOffset in bytes, but it returns the voice's CBO as
+ * the APU keeps it, in samples (blocks), as nxAudioVoiceSetPlaybackOffset
+ * writes it: halved, the model, the driver and the ADX library saw the voice
+ * at half its place, never past the middle of the ring, and the music's
+ * writes landed where the voice was about to play, a click each turn */
 int aica_apu_position(int channel)
 {
     const struct voice *v;
@@ -160,7 +165,7 @@ int aica_apu_position(int channel)
     if (!v->playing || v->bytes_per_sample != 2) {
         return -1;
     }
-    return (int)(nxAudioVoiceGetPlaybackOffset(&v->voice) / 2);
+    return (int)nxAudioVoiceGetPlaybackOffset(&v->voice);
 }
 
 static float gain(uint32_t att)

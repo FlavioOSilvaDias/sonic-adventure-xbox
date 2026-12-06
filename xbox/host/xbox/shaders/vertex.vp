@@ -7,10 +7,11 @@
 # bytes): v[0] x, y and rhw, v[8] u and v, v[3] the base color, v[4] the
 # offset color, its alpha the PowerVR's vertex fog. for each vertex
 # (video.c's head):
-# - the position: x and y in pixels, the depth of rhw (depth_of's two
-#   pieces, linear in rhw), w = 1/rhw, rhw kept above 1e-7; x and y
-#   then times c[78]'s, the display's pixels to the game's 640 by 480
-#   (1 and 1, or 2 and 1.5 at 720p);
+# - the position: x and y in pixels, times the display's pixels to the
+#   game's 640 by 480 (1 and 1, or 2 and 1.5 at 720p), floored to the
+#   NV2A's grid, rhw moved along the triangle's plane with them (video.c's
+#   GRID); the depth of rhw (depth_next's pieces, linear in rhw), w = 1/rhw,
+#   rhw kept above 1e-7;
 # - the texture coordinates scaled to the stored texture;
 # - the base color's alpha forced to 1 where the polygon ignores it, and the
 #   offset color where it has none;
@@ -24,9 +25,11 @@
 # the constants, which video.c loads (at 96 + n):
 #   c[0]  1, 0, 0.5, 16
 #   c[1]  the depth's knee, its scale below, its scale above, the depth there
-#   c[2]  the depth's top, 0, 1e-7, 255.9999
+#   c[2]  the depth's top, the grid's epsilon, 1e-7, 255.9999
 #   c[6]  the depth's bottom piece: the rhw it reaches, its scale, the depth
-#         there (video.c's depth_next: the 2D layers far behind the 3D)
+#         there (video.c's depth_next: the 2D layers far behind the 3D); and
+#         the most the grid moves rhw, a share of it
+#   c[7]  0, 0, a grid step in the display's pixels, 0
 #   c[3]  the texture's u and v scales, 0, 1                     (a draw's)
 #   c[4]  the fog's A, B and V, and 1 where the base color's alpha is
 #         ignored                                                 (a draw's)
@@ -37,6 +40,10 @@
 #         for vertices already on the screen, the rows of x, y and 1
 #   c[75] 1, 0 for a model's vertices, whose rhw is 1 / z, and 0, 1 for
 #         those on the screen, whose third coordinate is rhw
+#   c[78] the game's pixels to the grid's steps, x and y, and back
+#   c[85], c[86]  the rows of A^-T that give a normal's q, x and y, or 0
+#   c[87] u = A^-1 t
+# and v[2] is a model's normal, CMP (video.c's video_normals)
 
 # w, and the depth
 # the position: a model's point through its transform, x and y over z and
@@ -48,8 +55,43 @@ RCP R10.w, R10.z;
 MUL R10.xy, R10, R10.w;
 MUL R10.w, R10.w, c[75].x;
 MAD R10.w, v[0].z, c[75].y, R10.w;
+# x and y on the NV2A's grid, floored, and rhw moved with them along the
+# triangle's plane (video.c's GRID): the NV2A truncates them to 1/16 of a
+# pixel and keeps the depth, which tilts a triangle; on a wall far off along
+# the view by more than a poster's 0.01 units in front of it. c[78].xy are
+# the game's pixels to the grid's steps, .zw back, and c[7].z a step in the
+# display's pixels; off the grid (the menus, the HUD) a step is so fine
+# that nothing moves. a plane's rhw is linear on the screen, its change a
+# pixel q's x and y over n . (p + u), of the face's normal n, v[2], q =
+# A^-T n of the transform's 3 by 3 A, and u = A^-1 t of its translation,
+# c[85] to c[87]; kept within c[6].w of rhw, for a plane seen edge-on.
+# c[85] and c[86] are 0 for the vertices on the screen, which the CPU put
+# on the grid; c[2].y, added before the floor, keeps them there
+MUL R6.xy, R10, c[78];
+ADD R6.xy, R6, c[2].y;
+EXP R7.y, R6.x;
+ADD R6.x, R6.x, -R7.y;
+EXP R7.y, R6.y;
+ADD R6.y, R6.y, -R7.y;
+MUL o[HPOS].xy, R6, c[7].z;
+MUL R8.xy, R6, c[78].zwzw;
+ADD R8.xy, R8, -R10;
+ADD R9.xyz, v[0], c[87];
+DP3 R9.w, v[2], R9;
+RCP R9.w, R9.w;
+DP3 R5.x, v[2], c[85];
+DP3 R5.y, v[2], c[86];
+MUL R5.xy, R5, R9.w;
+MUL R5.x, R5.x, R8.x;
+MAD R5.x, R5.y, R8.y, R5.x;
+MUL R5.z, R10.w, c[6].w;
+MIN R5.x, R5.x, R5.z;
+MAX R5.x, R5.x, -R5.z;
+ADD R10.w, R10.w, R5.x;
 MAX R0.x, R10.w, c[2].z;
 RCP R0.y, R0.x;
+# the depth: rhw's mapping (video.c's depth_next), its bottom piece under
+# c[6].x, the piece above to the knee, c[1].x, and the piece past it
 MOV o[HPOS].w, R0.y;
 ADD R4.x, R0.x, -c[6].x;
 MUL R1.x, R4.x, c[1].y;
@@ -64,7 +106,6 @@ SLT R1.z, c[1].x, R0.x;
 ADD R1.w, R1.y, -R1.x;
 MAD R1.x, R1.z, R1.w, R1.x;
 MIN o[HPOS].z, R1.x, c[2].x;
-MUL o[HPOS].xy, R10, c[78];
 
 # the texture coordinates
 MUL o[TEX0].xy, v[8], c[3];

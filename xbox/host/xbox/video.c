@@ -109,12 +109,16 @@ void pb_assign_tile(int tile_index, DWORD tile_addr, DWORD tile_size, DWORD tile
  * one room, whose 16-bit indices reach both. the lists' vertices took 2,832
  * at the most in Speed Highway's third act, now that the models and
  * sprites go to the host as runs, but Ice Cap once sent 8,703 at once
- * (video_vertices), so the ring is 10,000, 273 KB. a list may take the ring
- * but 1,024, and its clips what is left. the arenas, which a busy act filled
- * to 23,394 of 26,768, are 29,768 each */
+ * (video_vertices), and with the models on the CPU's side (port_gpu_models
+ * 0) Speed Highway's third act sent the renderer's most, 12,288
+ * (render.c's VERTICES_MAX): a ring of 10,000 held 8,976 of them and the
+ * triangles of the rest went undrawn. so the ring is 20,000, 547 KB: the
+ * most a list sends and its clips' room, half again and 1,024. a list may
+ * take the ring but 1,024, and its clips what is left. the arenas, which a
+ * busy act filled to 23,394 of 26,768, are 29,768 each */
 #define ARENA_VERTICES 29768u
 #define ARENAS_SIZE (2 * ARENA_VERTICES * sizeof(struct host_vertex))
-#define RING_VERTICES 10000u
+#define RING_VERTICES 20000u
 #define RING_SIZE (RING_VERTICES * sizeof(struct host_vertex))
 static struct host_vertex *ring;
 static struct host_vertex *arenas;
@@ -126,6 +130,11 @@ static struct host_vertex *arenas;
  * frames (render.c's kept models), so a scene past it keeps fewer models */
 #define STORE_VERTICES 45000u
 static struct host_vertex *store;
+/* the models' normals (video_normals): a word for each vertex of the arenas
+ * and then of the store, at its index, which the vertex programs read as
+ * v[2] (set_attributes) */
+#define NORMALS_WORDS (2 * ARENA_VERTICES + STORE_VERTICES)
+static unsigned *normals;
 static const struct host_vertex *arrays_at; /* where the vertex arrays point: ring, store, or null for nowhere yet */
 static unsigned ring_used; /* in vertices */
 
@@ -181,6 +190,12 @@ static unsigned off_screen_waits; /* swaps that came more than a blank late (wai
 static int frame_unfinished; /* the last present's frame awaits its resolve and bloom (finish_frame) */
 static UCHAR *scene_color, *scene_depth;
 static int depth_noting = 1; /* video_vertices notes the vertices' rhw */
+/* the grid (GRID_OFF): the frame's, the game in a stage; the draw's; and
+ * the programs' c[0].w's */
+static int grid_frame = 1;
+static int grid_wanted = 1;
+static int grid_pushed = 1;
+int host_in_stage(void);
 /* the guard band's reach past the screen's sides: narrower on the
  * antialiased surface, where the NV2A doubles x */
 static float guard_x = 512.0F;
@@ -342,7 +357,7 @@ static unsigned last_constants_key = ~0u;
  * the one drawn with longest ago: video_begin waits for the frame before,
  * so only the frame's own are in use */
 #define LIT_TEXTURES 16
-#define LIT_SLOT 40 /* shaders/lit.vp's place among the vertex programs' */
+#define LIT_SLOT 58 /* shaders/lit.vp's place among the vertex programs' */
 static uint32_t *lit_texels; /* LIT_TEXTURES of 512 words */
 static uint32_t lit_words[LIT_TEXTURES][512]; /* each texture's palette, as given */
 static unsigned lit_frame[LIT_TEXTURES]; /* the video_frame each was last drawn with, 0 for none */
@@ -520,6 +535,13 @@ static unsigned arena_write;
 static int frame_pending;
 static unsigned pending_blanks;
 static float model_rows[16]; /* the rows, then 1, 0, 0, 0 */
+/* the programs' c[85] to c[87] for the rows: the rows of A^-T of their 3 by
+ * 3 A that give a normal n's q = A^-T n, x and y, and u = A^-1 t of their
+ * translation t, by which a vertex's rhw moves along its triangle's plane as
+ * the program moves it to the grid (shaders/vertex.vp). for the rows that
+ * leave a vertex where it is, 0: the CPU moved those (video_draw) */
+static float model_plane[12];
+static const float flat_plane[12];
 /* which rows the vertex program has: 0 for those that leave a vertex on the
  * screen where it is, else model_rows as they were when rows_id had that
  * value, which goes up as they change */
@@ -952,7 +974,7 @@ static void (*const programs[PROGRAMS])(uint32_t **) = {
     program_lit_modulate_alpha_opaque, program_lit_fog_polygon,
 };
 
-#define BLIT_SLOT 100
+#define BLIT_SLOT 125
 static void load_vertex_program(void)
 {
     static const uint32_t program[] = {
@@ -1017,16 +1039,23 @@ static void set_attributes(const struct host_vertex *room, int formats)
 {
     static const struct {
         int index, type, size, offset;
-    } used[5] = {
-        /* host_vertex: x, y, rhw; u, v; the base and offset colors; and the
-         * offset field again as a lit model's normal, CMP, which only
-         * shaders/lit.vp reads */
+    } used[6] = {
+        /* host_vertex: x, y, rhw; u, v; the base and offset colors; the
+         * face's normal, CMP, from the normals beside the room
+         * (video_normals); and the offset field again as a lit model's
+         * normal, CMP, which only shaders/lit.vp reads */
         {0, NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_F, 3, 0},
         {9, NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_F, 2, 12},
         {3, NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_UB_D3D, 4, 20},
         {4, NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_UB_D3D, 4, 24},
         {2, NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_CMP, 1, 24},
+        {5, NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_CMP, 1, 24},
     };
+    /* the ring's vertices have none, and the programs' c[85] and c[86] are
+     * then 0 (draw_batch), so the normals' start serves them */
+    const unsigned *normal_at = normals == NULL         ? NULL
+                                : video_normals(room) != NULL ? video_normals(room)
+                                                              : normals;
     uint32_t *p;
     uint32_t *start;
     ULONG base = MmGetPhysicalAddress((void *)room);
@@ -1039,15 +1068,19 @@ static void set_attributes(const struct host_vertex *room, int formats)
             *p++ = NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_F;
         }
     }
-    for (k = 0; k < 5; k++) {
+    for (k = 0; k < 6; k++) {
+        int beside = k == 4 && normal_at != NULL;
+
         if (formats) {
             p = pb_push1(p, NV097_SET_VERTEX_DATA_ARRAY_FORMAT + used[k].index * 4,
                          MASK(NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE, used[k].type) |
                              MASK(NV097_SET_VERTEX_DATA_ARRAY_FORMAT_SIZE, used[k].size) |
-                             MASK(NV097_SET_VERTEX_DATA_ARRAY_FORMAT_STRIDE, sizeof(struct host_vertex)));
+                             MASK(NV097_SET_VERTEX_DATA_ARRAY_FORMAT_STRIDE,
+                                  beside ? 4 : sizeof(struct host_vertex)));
         }
         p = pb_push1(p, NV097_SET_VERTEX_DATA_ARRAY_OFFSET + used[k].index * 4,
-                     (base + (ULONG)used[k].offset) & 0x03ffffff);
+                     beside ? MmGetPhysicalAddress((void *)normal_at) & 0x03ffffff
+                            : (base + (ULONG)used[k].offset) & 0x03ffffff);
     }
     push_end(start, p);
 }
@@ -1114,6 +1147,10 @@ int video_open(void)
                                          PAGE_READWRITE | PAGE_WRITECOMBINE);
     if (store == NULL) {
         host_log_line("host: video: no memory for the kept models' vertices: none kept\n");
+    }
+    normals = MmAllocateContiguousMemoryEx(NORMALS_WORDS * 4, 0, 0x03ffb000, 0, PAGE_READWRITE | PAGE_WRITECOMBINE);
+    if (normals == NULL) {
+        host_log_line("host: video: no memory for the models' normals: their depth not moved with them\n");
     }
     lit_texels = MmAllocateContiguousMemoryEx(LIT_TEXTURES * 512 * 4, 0, 0x03ffb000, 0,
                                               PAGE_READWRITE | PAGE_WRITECOMBINE);
@@ -1471,6 +1508,7 @@ void video_begin(unsigned clear)
 
     video_swap_wait_tsc = 0;
     wait_idle();
+    grid_frame = grid_wanted = host_in_stage();
     /* the frames before are drawn: their textures' blocks may go */
     video_frame++;
     if (ring_used > most_ring) {
@@ -1503,12 +1541,6 @@ void video_begin(unsigned clear)
     target_scene();
     p = start = push_begin();
     push_control(&p);
-    {
-        /* the vertex programs' c[78]: the game's pixels to the display's */
-        const float scale[4] = {(float)out_w / (float)WIDTH, (float)out_h / (float)HEIGHT, 1.0F, 1.0F};
-
-        push_constants(&p, 78, scale, 1);
-    }
     /* R5G6B5 at 720p: dithered, as the PowerVR's 16-bit frames are */
     p = pb_push1(p, NV097_SET_DITHER_ENABLE, out_16);
     p = pb_push1(p, NV097_SET_SURFACE_CLIP_HORIZONTAL, out_w << 16);
@@ -2124,6 +2156,16 @@ static unsigned depth_count;
 
 #define DEPTH_TOP 16777215.0F
 #define DEPTH_KNEE_Z (DEPTH_TOP * 15.0F / 16.0F)
+/* the knee's highest: rhw 0.25, 4 units from the eye. the HUD and what lies
+ * within a few units of the eye, at rhw 0.25 to 2, are more than a
+ * thousandth of a frame's vertices, which put the knee above them all and
+ * the mapping in one piece to 1.25: a step of some 0.0034 units at 200 from
+ * the eye, a few steps of a decal's lead over its surface, which the NV2A's
+ * own interpolation of the depth undid on a console (Speed Highway's
+ * rooftops), xemu's exact one never. below 0.25 the steps are five times
+ * finer; a triangle from within 4 units of the eye to past them crosses the
+ * knee, and bends there */
+#define DEPTH_KNEE_MOST 0.25F
 
 /* a vertex's rhw, for the next frame's mapping: the vertex program maps it
  * (shaders/vertex.vp), by the constants depth_next sets */
@@ -2169,6 +2211,9 @@ static void depth_next(void)
          * few triangles cross it, as the nearest geometry at the octave's top
          * did (Station Square's awning, rhw 0.0069 to 0.0082, at 2^-7) */
         knee.u = (uint32_t)(e + 4 < 254 ? e + 4 : 254) << 23;
+        if (knee.f > DEPTH_KNEE_MOST) {
+            knee.f = DEPTH_KNEE_MOST;
+        }
         /* the bottom piece, where the lower piece holds well above it */
         float bottom = (knee.f >= most * 0.5F ? most : knee.f) > DEPTH_BOTTOM_RHW * 4.0F
                            ? DEPTH_BOTTOM_RHW
@@ -2193,6 +2238,31 @@ static void depth_next(void)
     depth_most = 0.0F;
     frame_constants = 1;
 }
+
+/* the grid: the NV2A truncates a vertex's x and y on the screen to 1/16 of
+ * its pixels, toward zero, and keeps its depth, which tilts its triangle by
+ * the depth's change over the move: on a wall far off along the view more
+ * than a poster's 0.01 units in front of it (Speed Highway's taxi posters,
+ * as near ones once, when the moves took either sign). so each vertex is put
+ * on the grid first, floored, and its rhw moved along its triangle's plane
+ * with it: by the CPU for the vertices on the screen, each triangle's its
+ * own (video_draw), and by the vertex programs for a model's, by its
+ * normal (shaders/vertex.vp). GRID_EPSILON, in 16ths of a pixel, is added
+ * before each floor, so that a vertex the CPU put on the grid stays there
+ * through the program's float steps */
+#define GRID 16.0F
+#define GRID_EPSILON (1.0F / 64.0F)
+/* off the grid: the menus (the game's modes but its stages: grid_frame),
+ * and in a stage a draw of flat triangles, the HUD's and the 2D's
+ * (video_draw). the programs' grid is then GRID_OFF steps a pixel, which
+ * leaves a vertex where it is to the NV2A's own truncation, as before the
+ * grid; the CPU sends such a draw's vertices as they are */
+#define GRID_OFF 262144.0F
+/* (grid_frame, grid_wanted and grid_pushed are near the file's head) */
+/* the most a vertex's rhw moves, as a share of it: a poster's wall far off
+ * along the view moves it some 1e-4, and a face seen edge-on, of few pixels,
+ * may want more, which would move a deal of depth on a guess */
+#define GRID_MOST 0.01F
 
 /* the vertex program's constants (shaders/vertex.vp's head), from c[n] at
  * 96 + n, eight a command */
@@ -2245,12 +2315,19 @@ static void push_frame_constants(uint32_t **pp)
     float c[3 * 4];
 
     if (frame_constants) {
+        float grid_step = grid_pushed ? GRID : GRID_OFF;
+
         c[0] = 1.0F, c[1] = 0.0F, c[2] = 0.5F, c[3] = 16.0F;
         c[4] = depth_knee, c[5] = depth_low, c[6] = depth_high, c[7] = DEPTH_KNEE_Z;
-        c[8] = DEPTH_TOP, c[9] = 0.0F, c[10] = 1.0e-7F, c[11] = 255.9999F;
+        c[8] = DEPTH_TOP, c[9] = GRID_EPSILON, c[10] = 1.0e-7F, c[11] = 255.9999F;
         push_constants(pp, 0, c, 3);
-        c[0] = depth_bottom, c[1] = depth_bottom_scale, c[2] = depth_bottom_z, c[3] = 0.0F;
-        push_constants(pp, 6, c, 1);
+        c[0] = depth_bottom, c[1] = depth_bottom_scale, c[2] = depth_bottom_z, c[3] = GRID_MOST;
+        c[4] = 0.0F, c[5] = 0.0F, c[6] = 1.0F / grid_step, c[7] = 0.0F;
+        push_constants(pp, 6, c, 2);
+        /* c[78]: the game's pixels to the display's grid, and back */
+        c[0] = (float)out_w / (float)WIDTH * grid_step, c[1] = (float)out_h / (float)HEIGHT * grid_step;
+        c[2] = 1.0F / c[0], c[3] = 1.0F / c[1];
+        push_constants(pp, 78, c, 1);
         frame_constants = 0;
     }
 }
@@ -2526,6 +2603,10 @@ static void draw_batch(const struct host_draw *draw, const unsigned short *indic
         }
         last_constants_key = constants_key;
     }
+    if (grid_wanted != grid_pushed) {
+        grid_pushed = grid_wanted;
+        frame_constants = 1;
+    }
     changes = new_constants || new_rows || cull != last_cull || frame_constants || fog_constants ||
               vertex_program != last_vertex_program || new_light || lit_index != last_lit ||
               fog_stage != last_fog_stage || fog_factor != last_fog_factor || program != last_program ||
@@ -2569,6 +2650,7 @@ static void draw_batch(const struct host_draw *draw, const unsigned short *indic
     }
     if (new_rows) {
         push_constants(&p, 72, model ? model_rows : flat_rows, 4);
+        push_constants(&p, 85, model ? model_plane : flat_plane, 3);
         last_rows_id = want_rows;
     }
     if (cull != last_cull) {
@@ -3249,7 +3331,9 @@ static int outside_guard(const struct host_vertex *v)
 /* the room a list of n vertices keeps in the ring for its clips */
 static unsigned clip_room(unsigned n)
 {
-    unsigned want = n / 2 + 1024;
+    /* each triangle's own three on the grid (video_draw): some three for
+     * each vertex of a list's strips */
+    unsigned want = 3 * n + 1024;
 
     return n + want <= RING_VERTICES ? want : RING_VERTICES - n;
 }
@@ -3335,6 +3419,26 @@ static void model_set_rows(const float transform[12])
     }
     model_rows[12] = 1.0F;
     model_rows[13] = model_rows[14] = model_rows[15] = 0.0F;
+    {
+        /* A^-1 by its cofactors, in doubles */
+        const float *r = model_rows;
+        double a = r[0], b = r[1], c = r[2], d = r[4], e = r[5], f = r[6], g = r[8], h = r[9], i = r[10];
+        double c00 = e * i - f * h, c01 = c * h - b * i, c02 = b * f - c * e;
+        double c10 = f * g - d * i, c11 = a * i - c * g, c12 = c * d - a * f;
+        double c20 = d * h - e * g, c21 = b * g - a * h, c22 = a * e - b * d;
+        double det = a * c00 + b * c10 + c * c20;
+        double scale = det != 0.0 ? 1.0 / det : 0.0;
+
+        /* A^-T's rows 0 and 1 are A^-1's columns 0 and 1 */
+        model_plane[0] = (float)(scale * c00), model_plane[1] = (float)(scale * c10);
+        model_plane[2] = (float)(scale * c20), model_plane[3] = 0.0F;
+        model_plane[4] = (float)(scale * c01), model_plane[5] = (float)(scale * c11);
+        model_plane[6] = (float)(scale * c21), model_plane[7] = 0.0F;
+        model_plane[8] = (float)(scale * (c00 * r[3] + c01 * r[7] + c02 * r[11]));
+        model_plane[9] = (float)(scale * (c10 * r[3] + c11 * r[7] + c12 * r[11]));
+        model_plane[10] = (float)(scale * (c20 * r[3] + c21 * r[7] + c22 * r[11]));
+        model_plane[11] = 0.0F;
+    }
     model_rows_from = transform;
     rows_id++;
 }
@@ -3448,6 +3552,21 @@ struct host_vertex *video_store(int *vertices)
     return store;
 }
 
+/* the normals beside room, as host_api's video_normals says */
+unsigned *video_normals(const struct host_vertex *room)
+{
+    if (normals == NULL || room == NULL) {
+        return NULL;
+    }
+    if (arenas != NULL && room >= arenas && room < arenas + 2 * ARENA_VERTICES) {
+        return normals + (room - arenas);
+    }
+    if (store != NULL && room >= store && room < store + STORE_VERTICES) {
+        return normals + 2 * ARENA_VERTICES + (room - store);
+    }
+    return NULL;
+}
+
 struct host_vertex *video_arena(int *vertices)
 {
     *vertices = (int)ARENA_VERTICES;
@@ -3465,16 +3584,62 @@ void video_draw3(const struct host_draw *draw, const unsigned short *indices, in
     draw_batch(draw, indices, count, model_base, 1, model_room);
 }
 
-void video_draw(const struct host_draw *draw, const unsigned short *indices, int count)
+/* x or y, times scale (the display's pixels a game pixel, times GRID), on
+ * the grid, floored, as the vertex programs put it (GRID) */
+static float grid_floor(float v, float scale)
+{
+    float g = v * scale + GRID_EPSILON;
+    float f = (float)(int)g;
+
+    if (f > g) {
+        f -= 1.0F;
+    }
+    return f / scale;
+}
+
+/* the triangle at tri, its corners of their own on the grid at the ring's
+ * end, rhw moved along its plane: rhw is linear on the screen, its change
+ * a pixel ga across and gb down, kept within half of its own */
+static void grid_triangle(const struct host_vertex *tri)
+{
+    float sx = (float)out_w / (float)WIDTH * GRID, sy = (float)out_h / (float)HEIGHT * GRID;
+    float r[3], ga = 0.0F, gb = 0.0F;
+    float x1 = tri[1].x - tri[0].x, y1 = tri[1].y - tri[0].y, x2 = tri[2].x - tri[0].x, y2 = tri[2].y - tri[0].y;
+    float den = x1 * y2 - x2 * y1;
+    struct host_vertex *out = &ring[ring_used];
+    int k;
+
+    for (k = 0; k < 3; k++) {
+        r[k] = tri[k].rhw > 1.0e-7F && tri[k].rhw < 1.0e7F ? tri[k].rhw : 1.0e-7F;
+    }
+    if (den > 1.0e-6F || den < -1.0e-6F) {
+        float r1 = r[1] - r[0], r2 = r[2] - r[0];
+
+        ga = (r1 * y2 - r2 * y1) / den;
+        gb = (x1 * r2 - x2 * r1) / den;
+    }
+    for (k = 0; k < 3; k++) {
+        struct host_vertex v = tri[k];
+        float x = grid_floor(v.x, sx), y = grid_floor(v.y, sy);
+        float d = ga * (x - v.x) + gb * (y - v.y);
+        float most = r[k] * GRID_MOST;
+
+        d = d > most ? most : d < -most ? -most : d;
+        v.x = x;
+        v.y = y;
+        v.rhw = r[k] + d;
+        out[k] = v;
+    }
+    ring_used += 3;
+}
+
+/* a draw off the grid (grid_wanted): the list's triangles as they are,
+ * those past the guard band clipped, as before the grid */
+static void video_draw_plain(const struct host_draw *draw, const unsigned short *indices, int count)
 {
     int run = 0; /* the first triangle of the run inside the guard band */
     int k;
 
-    count -= count % 3;
-    if (block_count == 0) {
-        return;
-    }
-    gpu_draw_begin(draw, 0, count);
     if (!block_any_outside && !block_short) {
         draw_batch(draw, indices, count, block_base, 0, ring);
         return;
@@ -3534,6 +3699,111 @@ void video_draw(const struct host_draw *draw, const unsigned short *indices, int
     }
     if (count > run) {
         draw_batch(draw, &indices[run], count - run, block_base, 0, ring);
+    }
+}
+
+/* the triangles' indices 0 to GRID_DRAW - 1 in order, for the gridded
+ * triangles' draws */
+#define GRID_DRAW 3072
+static unsigned short grid_indices[GRID_DRAW];
+
+/* a draw of the list's triangles: each on the grid (grid_triangle), those
+ * past the guard band clipped first, its pieces each a triangle of its own.
+ * they are drawn in their order, some thousands at a time; where the ring
+ * has no room for one, the draws so far go and it goes as it is */
+void video_draw(const struct host_draw *draw, const unsigned short *indices, int count)
+{
+    unsigned first = ring_used; /* the gridded triangles not yet drawn, from here */
+    int k;
+
+    count -= count % 3;
+    if (block_count == 0) {
+        return;
+    }
+    if (grid_indices[GRID_DRAW - 1] == 0) {
+        for (k = 0; k < GRID_DRAW; k++) {
+            grid_indices[k] = (unsigned short)k;
+        }
+    }
+    gpu_draw_begin(draw, 0, count);
+    /* the menus, and a draw of flat triangles, the HUD's and the 2D's, each
+     * corner at its triangle's one rhw, stay off the grid (grid_wanted) */
+    grid_wanted = grid_frame;
+    for (k = 0; grid_wanted && k < count; k += 3) {
+        unsigned i0 = indices[k], i1 = indices[k + 1], i2 = indices[k + 2];
+
+        if (i0 < block_count && i1 < block_count && i2 < block_count &&
+            (block_source[i0].rhw != block_source[i1].rhw || block_source[i0].rhw != block_source[i2].rhw)) {
+            break;
+        }
+    }
+    if (k >= count) {
+        grid_wanted = 0;
+    }
+    if (!grid_wanted) {
+        video_draw_plain(draw, indices, count);
+        grid_wanted = grid_frame;
+        return;
+    }
+    for (k = 0; k < count; k += 3) {
+        unsigned i0 = indices[k], i1 = indices[k + 1], i2 = indices[k + 2];
+        struct host_vertex tri[3];
+        struct clip_vertex poly[8];
+        int n = 3, j;
+
+        if (i0 >= block_count || i1 >= block_count || i2 >= block_count) {
+            /* a vertex the ring doesn't hold: the triangle dropped */
+            continue;
+        }
+        tri[0] = block_source[i0];
+        tri[1] = block_source[i1];
+        tri[2] = block_source[i2];
+        if (block_outside[i0] | block_outside[i1] | block_outside[i2]) {
+            /* wholly past one edge of the screen: nothing of it shows, and
+             * it needs no clip, which most of those outside the guard band
+             * are */
+            if ((tri[0].x < 0.0F && tri[1].x < 0.0F && tri[2].x < 0.0F) ||
+                (tri[0].x > (float)WIDTH && tri[1].x > (float)WIDTH && tri[2].x > (float)WIDTH) ||
+                (tri[0].y < 0.0F && tri[1].y < 0.0F && tri[2].y < 0.0F) ||
+                (tri[0].y > (float)HEIGHT && tri[1].y > (float)HEIGHT && tri[2].y > (float)HEIGHT)) {
+                continue;
+            }
+            n = clip_triangle(tri, poly);
+        }
+        /* the triangle, or its clipped polygon as a fan */
+        for (j = 1; j + 1 < n; j++) {
+            struct host_vertex piece[3];
+            const struct host_vertex *at = tri;
+
+            if (block_outside[i0] | block_outside[i1] | block_outside[i2]) {
+                from_clip(&poly[0], &piece[0]);
+                from_clip(&poly[j], &piece[1]);
+                from_clip(&poly[j + 1], &piece[2]);
+                at = piece;
+            }
+            if (ring_used - first + 3 > GRID_DRAW) {
+                draw_batch(draw, grid_indices, (int)(ring_used - first), first, 0, ring);
+                first = ring_used;
+            }
+            if (ring_used + 3 > RING_VERTICES) {
+                if (ring_used > first) {
+                    draw_batch(draw, grid_indices, (int)(ring_used - first), first, 0, ring);
+                }
+                first = ring_used;
+                if (at == tri) {
+                    /* as it is */
+                    draw_batch(draw, &indices[k], 3, block_base, 0, ring);
+                } else if (ring_clips_dropped++ == 0) {
+                    host_log_line("host: video: no room in the ring for a clipped triangle: left undrawn (counted "
+                                  "in the report)\n");
+                }
+                continue;
+            }
+            grid_triangle(at);
+        }
+    }
+    if (ring_used > first) {
+        draw_batch(draw, grid_indices, (int)(ring_used - first), first, 0, ring);
     }
 }
 

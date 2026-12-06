@@ -18,6 +18,7 @@ struct host_vertex *video_store(int *vertices);
 void video_draw3(const struct host_draw *draw, const unsigned short *indices, int count);
 void video_draw_items(const struct host_item *items, int count);
 struct host_vertex *video_arena(int *vertices);
+unsigned *video_normals(const struct host_vertex *room);
 void video_idle_present(void);
 extern int video_bloom_on;
 int video_hd(void);
