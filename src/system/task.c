@@ -1,12 +1,22 @@
 /* tasks: the game's objects, and the heap their records come from */
 #include <ninja.h>
 #include <sg_xpt.h>
+#ifdef NONMATCHING
+#include <stdint.h>
+#endif
 
 #include "collision/collision.h"
 #include "event/event.h"
 #include "object/placement.h"
 #include "system/task.h"
 #include "system/util.h"
+#ifdef NONMATCHING
+#ifdef DREAMCAST
+#include <shinobi.h>
+
+#include "../../engine/dc/overlay.h"
+#endif
+#endif
 
 #define TASK_COUNT 4096
 #define HEAP_SIZE 0x90000
@@ -207,7 +217,13 @@ struct task *task_alloc(int level, void (*step)(struct task *task))
     return task;
 }
 
+#ifdef NONMATCHING
+/* A destructor can remove the next task and reuse its slot on another
+ * level. Continue the level walk from the link that survives cleanup. */
+static struct task *task_destroy_next(struct task *task)
+#else
 void task_destroy(struct task *task)
+#endif
 {
     struct task *next;
     struct task *prev;
@@ -226,6 +242,11 @@ void task_destroy(struct task *task)
     prev = task->prev;
     if (task->child != NULL) {
         task_destroy_children(task);
+#ifdef NONMATCHING
+        /* A child's destructor can also change the parent's links. */
+        next = task->next;
+        prev = task->prev;
+#endif
     }
     if (next != NULL && prev != NULL) {
         next->prev = prev;
@@ -254,6 +275,15 @@ void task_destroy(struct task *task)
         task_free_work(task);
     }
     if (task->force != NULL) {
+#if REGION > REGION_JAPAN
+        /* @hack redundant: two more calls that never run, which leave R2,
+         * not R3, for the test of task->work (MOV.L @(32,R14),R2 at
+         * 0x8c098718); without them, 7 of 149 words differ */
+        if (0) {
+            task_free_force(task);
+            task_free_force(task);
+        }
+#endif
         task_free_force(task);
     }
     if (task->motion != NULL) {
@@ -266,6 +296,9 @@ void task_destroy(struct task *task)
         task->placement->flags &= ~PLACEMENT_LIVE;
         task->placement = NULL;
     }
+#ifdef NONMATCHING
+    struct task *sibling = next;
+#endif
     next = task_free_list;
     if (task_free_list == NULL) {
         task_free_list = task;
@@ -279,12 +312,75 @@ void task_destroy(struct task *task)
     }
     task->child = NULL;
     task->parent = NULL;
+#ifdef NONMATCHING
+    return sibling;
+#endif
 }
+
+#ifdef NONMATCHING
+void task_destroy(struct task *task)
+{
+    task_destroy_next(task);
+}
+#endif
 
 void task_kill(struct task *task)
 {
     task->step = task_destroy;
 }
+
+#ifdef NONMATCHING
+static Bool code_in_range(void (*code)(struct task *task), const Uint8 *start,
+                          const Uint8 *end)
+{
+    return (uintptr_t)code >= (uintptr_t)start &&
+           (uintptr_t)code < (uintptr_t)end;
+}
+
+static struct task *task_in_range(struct task *task, const Uint8 *start,
+                                  const Uint8 *end)
+{
+    struct task *child;
+
+    for (; task != NULL; task = task->next) {
+        if (code_in_range(task->step, start, end) ||
+            code_in_range(task->draw, start, end) ||
+            code_in_range(task->destructor, start, end)) {
+            return task;
+        }
+        child = task_in_range(task->child, start, end);
+        if (child != NULL) {
+            return child;
+        }
+    }
+    return NULL;
+}
+
+void task_retire_range(const Uint8 *start, const Uint8 *end)
+{
+    void (*destructor)(struct task *task);
+    struct task *task;
+    int level = 0;
+
+    while (level < TASK_LEVELS) {
+        task = task_in_range(task_levels[level], start, end);
+        if (task == NULL) {
+            level++;
+            continue;
+        }
+        destructor = task->destructor;
+        task->step = task_destroy;
+        task->draw = NULL;
+        /* a null one lets the split frame replay the task's draws */
+        task->destructor = task_idle;
+        if (destructor != NULL) {
+            destructor(task);
+            /* it can change any level */
+            level = 0;
+        }
+    }
+}
+#endif
 
 void task_step_level(int level)
 {
@@ -304,7 +400,18 @@ void task_step_level(int level)
             if (step != NULL) {
 #ifdef NONMATCHING
                 /* keys the step's draws to task, for the split frame */
+#ifdef DREAMCAST
+                if (overlay_timing) {
+                    Uint32 began = syTmrGetCount();
+
+                    present_run(task, step);
+                    overlay_task_time(step, began, FALSE);
+                } else {
+                    present_run(task, step);
+                }
+#else
                 present_run(task, step);
+#endif
 #else
                 step(task);
 #endif
@@ -330,7 +437,18 @@ void task_draw_level(int level)
 #ifdef NONMATCHING
         /* present_draw takes a task with no callback too: the second
          * picture may replay the draws its step made */
+#ifdef DREAMCAST
+        if (overlay_timing && (draw != NULL || frame_redrawing)) {
+            Uint32 began = syTmrGetCount();
+
+            present_draw(task, draw);
+            overlay_task_time(draw != NULL ? draw : task->step, began, TRUE);
+        } else {
+            present_draw(task, draw);
+        }
+#else
         present_draw(task, draw);
+#endif
 #else
         if (draw != NULL) {
             draw(task);
@@ -354,7 +472,18 @@ void task_draw_children(struct task *task)
 #ifdef NONMATCHING
         /* present_draw takes a task with no callback too: the second
          * picture may replay the draws its step made */
+#ifdef DREAMCAST
+        if (overlay_timing && (draw != NULL || frame_redrawing)) {
+            Uint32 began = syTmrGetCount();
+
+            present_draw(child, draw);
+            overlay_task_time(draw != NULL ? draw : child->step, began, TRUE);
+        } else {
+            present_draw(child, draw);
+        }
+#else
         present_draw(child, draw);
+#endif
 #else
         if (draw != NULL) {
             draw(child);
@@ -379,10 +508,20 @@ void task_destroy_level(int level)
     if (task != NULL) {
         do {
             step = task->step;
+#ifdef NONMATCHING
+            /* The train clears the player's step. Its destructor must
+             * still release the saved vertices before the heap resets. */
+            if (step != NULL || task->destructor != NULL) {
+                next = task_destroy_next(task);
+            } else {
+                next = task->next;
+            }
+#else
             next = task->next;
             if (step != NULL) {
                 task_destroy(task);
             }
+#endif
             task = next;
         } while (task != NULL);
     }
@@ -629,6 +768,13 @@ void heap_free(void *mem)
     }
     block = mem;
     block--;
+#if REGION > REGION_JAPAN
+    /* a block already on the free list is being freed again: stop here */
+    if (block->next != NULL && block->prev != NULL) {
+        for (;;) {
+        }
+    }
+#endif
     before = block->before;
     after = block->after;
     if (before != NULL && (before->next != NULL || before->prev != NULL) &&

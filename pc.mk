@@ -22,10 +22,10 @@ include config/pc.mk
 $(call check_host,$(PC_CC))
 
 # build/pc/compilers.mk gives each PC object the SHC flags
-# config/compilers.mk gives its GCC object, which the float pass reads, as
+# compilers.mk, of the build's region, gives its GCC object, which the float pass reads, as
 # tools/pcflags.py writes them. make remakes it before it reads it
 PC_COMPILERS := build/pc/compilers.mk
-$(PC_COMPILERS): config/compilers.mk tools/pcflags.py
+$(PC_COMPILERS): $(COMPILERS_MK) tools/pcflags.py
 	$(Q)mkdir -p $(@D) && python3 tools/pcflags.py $< $@.tmp && mv $@.tmp $@
 include $(PC_COMPILERS)
 
@@ -38,12 +38,15 @@ include $(PC_HOT)
 
 # $(call pc_of,OBJECTS) gives the PC object of each of OBJECTS, SHC's objects
 # under build/, leaving out each whose source holds inline assembly, which
-# the split's rules build
+# the split's rules build. PC_CONSOLE_C's build whole in every region, from
+# the copy below, which holds none
 # less the objects xbox/ replaces, once PC_XBOX_OBJ is set below, so that the
 # compilers' rules leave those to xbox/'s
-pc_of = $(filter-out $(PC_XBOX_OBJ),$(patsubst build/%.obj,build/pc/%.o,$(filter-out $(INLINE_C:%.c=build/%.obj),$1)))
+PC_CONSOLE_C := src/collision/polygon.c
+PC_INLINE_C := $(filter-out $(PC_CONSOLE_C),$(INLINE_C))
+pc_of = $(filter-out $(PC_XBOX_OBJ),$(patsubst build/%.obj,build/pc/%.o,$(filter-out $(PC_INLINE_C:%.c=build/%.obj),$1)))
 PC_C_OBJ := $(call pc_of,$(C_SOURCE_OBJ))
-PC_INLINE_OBJ := $(patsubst %.c,build/pc/%.o,$(filter-out $(DONOR_C),$(INLINE_C)))
+PC_INLINE_OBJ := $(patsubst %.c,build/pc/%.o,$(filter-out $(DONOR_C),$(PC_INLINE_C)))
 # make dc's composition, config/dreamcast.mk, which make reads through dc.mk
 # for dc's goals alone: DC_REPLACED's P:C, the C make dc links in place of a
 # source, compiles to build/pc/P.o, P less its suffix, and DC_ADDED's
@@ -51,14 +54,20 @@ PC_INLINE_OBJ := $(patsubst %.c,build/pc/%.o,$(filter-out $(DONOR_C),$(INLINE_C)
 # the port leaves out: the SH-4's crash report, whose handlers the port's
 # exceptions take the place of, and the frame owner, which drives the
 # PowerVR's registers in Kamui's place, where the port's Kamui
-# (xbox/port/kamui.c) hands the lists to its renderer
+# (xbox/port/kamui.c) hands the lists to its renderer. PC_DC_ZAM is the C
+# that runs the SH-4 by SH4ZAM, which the port takes none of: Ninja's
+# matrix and vector calls, whose original bodies the port has as C
+# (xbox/sdk/ninja/) or translates (config/pc.mk's PC_SH2C), the kernels
+# DREAMCAST's guards alone call, and SH4ZAM's splash
 ifeq ($(origin DC_REPLACED),undefined)
 include config/dreamcast.mk
 endif
-PC_DC_LEFT := engine/dc/crash.c engine/dc/owner.c
+PC_DC_ZAM := engine/dc/ninja/% engine/dc/turn.c engine/dc/xmtrx.c engine/dc/unfused.c engine/dc/sh4zam_splash.c
+PC_DC_LEFT := engine/dc/crash.c engine/dc/owner.c $(PC_DC_ZAM)
 pc_dc_from = $(word 1,$(subst :, ,$1))
 pc_dc_to = $(word 2,$(subst :, ,$1))
-PC_DC_PAIRS := $(foreach r,$(DC_REPLACED),$(patsubst %.c,build/pc/%.o,$(patsubst %.src,%.c,$(call \
+PC_DC_REPLACED := $(foreach r,$(DC_REPLACED),$(if $(filter $(PC_DC_LEFT),$(call pc_dc_to,$r)),,$r))
+PC_DC_PAIRS := $(foreach r,$(PC_DC_REPLACED),$(patsubst %.c,build/pc/%.o,$(patsubst %.src,%.c,$(call \
 	pc_dc_from,$r))):$(call pc_dc_to,$r)) $(foreach a,$(filter-out $(PC_DC_LEFT),$(foreach a,$(DC_ADDED),$(call \
 	pc_dc_to,$a))),build/pc/$(a:.c=.o):$a)
 PC_DC_OBJ := $(foreach p,$(PC_DC_PAIRS),$(call pc_dc_from,$p))
@@ -73,14 +82,19 @@ PC_CONTENT_OBJ := $(GEN_CONF:%=build/pc/gen/%/content.o)
 PC_XBOX_C := $(shell find xbox \( -path xbox/test -o -path xbox/port -o -path xbox/host -o -path xbox/third_party \
 	-o -path xbox/engine \) -prune -o -name '*.c' \
 	-print 2> /dev/null)
+# PC_REGIONAL is the ones that replace a source only some regions' games hold:
+# a build whose region lacks the source leaves its C out
+PC_REPLACES := $(ASM_SRC:%.src=xbox/%.c) $(INLINE_C:%=xbox/%) $(C_SOURCE_OBJ:build/%.obj=xbox/%.c) \
+	$(PC_DC_ADDED_C:%=xbox/%) $(foreach a,$(PC_ADDED),$(lastword $(subst :, ,$a)))
+PC_REGIONAL := xbox/modules/movie/sdk/njRotateViewYAbsolute.c xbox/sdk/ninja/njRotateViewYAbsolute.c
+PC_XBOX_C := $(filter-out $(filter-out $(PC_REPLACES),$(PC_REGIONAL)),$(PC_XBOX_C))
 PC_XBOX_OBJ := $(PC_XBOX_C:xbox/%.c=build/pc/%.o)
 PC_C_OBJ := $(filter-out $(PC_XBOX_OBJ),$(PC_C_OBJ))
 PC_INLINE_OBJ := $(filter-out $(PC_XBOX_OBJ),$(PC_INLINE_OBJ))
 PC_DC_OBJ := $(filter-out $(PC_XBOX_OBJ),$(PC_DC_OBJ))
 # Stop on a source in xbox/ that replaces nothing and that PC_ADDED doesn't
 # name: its object would be no image's
-PC_UNREPLACED := $(filter-out $(ASM_SRC:%.src=xbox/%.c) $(INLINE_C:%=xbox/%) $(C_SOURCE_OBJ:build/%.obj=xbox/%.c) \
-	$(PC_DC_ADDED_C:%=xbox/%) $(foreach a,$(PC_ADDED),$(lastword $(subst :, ,$a))),$(PC_XBOX_C))
+PC_UNREPLACED := $(filter-out $(PC_REPLACES),$(PC_XBOX_C))
 ifneq ($(PC_UNREPLACED),)
 $(error $(PC_UNREPLACED): replaces no .src file, C source or C make dc adds)
 endif
@@ -105,6 +119,11 @@ PC_DC_INC := sdk/include,src,$(PC_ENGINE_INC),.
 # Clang compiles the .i. Where -optimize=0 is among FLAGS, Clang compiles at
 # -O0. A compile that fails writes $@.failed, holding its log, and no
 # object, and the run goes on: build/pc/report.txt gathers the failures
+# $(call pc_release,ROUTE) is the SHC release that builds the object's source
+# in the build's region, on ROUTE, one of GAME, SDK and RUNTIME, as
+# tools/floats.py names it: r32, r10 and the rest under Japan's
+# compilers.mk, v51r03 for most sources under the US's and Europe's
+pc_release = $(subst V,v,$(subst R,r,$(call release,$(@:build/pc/%.o=%.c),$1)))
 # double is float where SHC's flags make it so, -fpu=single for the game and
 # the runtime and -double=float for the Ninja sources that take it, and in
 # the C of make dc's composition and xbox/, which take no SHC flags and keep
@@ -120,46 +139,47 @@ pc = mkdir -p $(@D) && rm -f $@.failed && (LC_ALL=C $(PC_CC) $(call pc_flags,$2)
 	-c -o $@ $(or $4,$(PC_FROM),$<))) > $@.log 2>&1 || (mv $@.log $@.failed; rm -f $@; true)
 # $(call pc_compile_i,FLAGS,RELEASE) compiles the float pass's .i to $@. R26
 # and R32 fuse products into sums by FMAC, which the pass leaves alone for a
-# compiler's contraction to fuse, as make dc's GCC does. clang contracts them
+# compiler's contraction to fuse, as make dc's GCC does, and so does 5.1 R03,
+# which builds most of the US and European games. clang contracts them
 # the same, in LLVM IR, before any pass runs, and tools/pcfmac.py makes each
 # the port's FMAC inline (xbox/port/fpu.c's port_fmac), which rounds once as
 # the console's does, where the Pentium III would round the product and the
 # sum apart. R10 fuses none, and its objects compile as before
-pc_compile_i = $(if $(filter r26 r32,$2),LC_ALL=C $(PC_CC) $(call pc_flags,$1) -ffp-contract=on \
+pc_compile_i = $(if $(filter r26 r32 v51r03,$2),LC_ALL=C $(PC_CC) $(call pc_flags,$1) -ffp-contract=on \
 	-fno-color-diagnostics -fno-caret-diagnostics -Xclang -disable-llvm-passes -S -emit-llvm -o $(@:.o=.ll) \
 	$(@:.o=.i) && python3 tools/pcfmac.py $(@:.o=.ll) && LC_ALL=C $(PC_CC) $(call pc_flags,$1) \
 	-Wno-unused-command-line-argument -fno-color-diagnostics -c -o $@ $(@:.o=.ll),LC_ALL=C $(PC_CC) \
 	$(call pc_flags,$1) -fno-color-diagnostics -fno-caret-diagnostics -c -o $@ $(@:.o=.i))
 
-$(PC_OBJ): Makefile config/compilers.mk pc.mk config/pc.mk
+$(PC_OBJ): Makefile $(COMPILERS_MK) pc.mk config/pc.mk
 $(PC_C_OBJ) $(PC_INLINE_OBJ) $(PC_CONTENT_OBJ): tools/floats.py $(wildcard tools/float_*.py) tools/csource.py \
 	tools/tool.py tools/layout.py tools/pcfmac.py
 $(PC_OBJ): build/headers.txt
 -include $(PC_OBJ:.o=.d)
 
-$(call pc_of,$(R32_GAME_OBJ)): build/pc/%.o: %.c
+$(call pc_of,$(GAME_OBJ) $(GAME_ASMCODE_OBJ)): build/pc/%.o: %.c
 	@$(call status,clang,$<)
-	$(Q)$(call pc,$(GAME_INC),$(GAME),r32)
+	$(Q)$(call pc,$(GAME_INC),$(GAME),$(call pc_release,GAME))
 
-$(call pc_of,$(R10_SDK_OBJ)): build/pc/%.o: %.c
+$(call pc_of,$(SDK_OBJ)): build/pc/%.o: %.c
 	@$(call status,clang,$<)
-	$(Q)$(call pc,$(SDK_INC),$(SDK),r10)
+	$(Q)$(call pc,$(SDK_INC),$(SDK),$(call pc_release,SDK))
 
-$(call pc_of,$(R32_RUNTIME_OBJ)): build/pc/%.o: %.c
+$(call pc_of,$(RUNTIME_OBJ)): build/pc/%.o: %.c
 	@$(call status,clang,$<)
-	$(Q)$(call pc,$(R32_SDK_INC),$(RUNTIME),r32)
+	$(Q)$(call pc,$(RUNTIME_INC),$(RUNTIME),$(call pc_release,RUNTIME))
 
 $(call pc_of,$(PATCHED_OBJ)): build/pc/%.o: %.c
 	@$(call status,clang,$<)
-	$(Q)$(call pc,$(PATCHED_INC),$(SDK),r10)
+	$(Q)$(call pc,$(PATCHED_INC),$(SDK),$(call pc_release,SDK))
 
 $(call pc_of,$(R26_SDK_OBJ)): build/pc/%.o: %.c
 	@$(call status,clang,$<)
-	$(Q)$(call pc,$(R26_SDK_INC),$(SDK),r26)
+	$(Q)$(call pc,$(R26_SDK_INC),$(SDK),$(call pc_release,SDK))
 
-$(call pc_of,$(R32_SDK_OBJ)): build/pc/%.o: %.c
+$(call pc_of,$(GD_OBJ)): build/pc/%.o: %.c
 	@$(call status,clang,$<)
-	$(Q)$(call pc,$(R32_SDK_INC),$(SDK),r32)
+	$(Q)$(call pc,$(GD_INC),$(SDK),$(call pc_release,RUNTIME))
 
 # the C of make dc's composition takes no SHC flags or float pass, as under
 # make dc, each object from its own C
@@ -196,7 +216,6 @@ $(addprefix build/pc/,$(addsuffix .o,$(PC_SHIPPED_SIDE))): PCFLAGS += -UNONMATCH
 # keep a matching side: the port takes that side, as upstream's native game
 # does, from a copy engine/tools/marks.py's CONSOLE guards are taken in
 # (tools/pcconsole.py)
-PC_CONSOLE_C := src/collision/polygon.c
 $(PC_CONSOLE_C:%=build/pc/console/%): build/pc/console/%: % tools/pcconsole.py engine/tools/marks.py
 	$(Q)mkdir -p $(@D) && python3 tools/pcconsole.py $< $@
 $(PC_CONSOLE_C:%.c=build/pc/%.o): build/pc/%.o: build/pc/console/%.c
@@ -215,7 +234,7 @@ $(PC_XBOX_OBJ): build/pc/%.o: xbox/%.c
 # translates onto the split C's end
 $(patsubst %.c,build/pc/%.o,$(filter $(INLINE_C),$(PATCHED_C))): PC_INC = $(PATCHED_INC)
 $(patsubst %.c,build/pc/%.o,$(filter $(INLINE_C),$(GRAFTED_C))): PC_INC = $(SDK_INC)
-$(patsubst %.c,build/pc/%.o,$(filter $(MOVIE_SDK),$(ASMCODE))): PC_INC = $(SDK_INC)
+$(patsubst %.c,build/pc/%.o,$(filter $(MOVIE_SDK) $(SDK_ASMCODE_C),$(ASMCODE))): PC_INC = $(SDK_INC)
 PC_INC = $(ASMCODE_INC)
 $(PC_INLINE_OBJ): build/pc/%.o: %.c tools/inline.py tools/sh2c.py
 	@$(call status,clang,$< (split))
@@ -223,21 +242,23 @@ $(PC_INLINE_OBJ): build/pc/%.o: %.c tools/inline.py tools/sh2c.py
 		sed -i '/^__asm__(".include /,$$d' build/pc/$*.c $(if $(filter $<,$(PC_SH2C)),&& \
 		python3 tools/sh2c.py $< $(SH2C_$<) --skip-defined build/pc/$*.c > build/pc/$*.sh2c && \
 		cat build/pc/$*.sh2c >> build/pc/$*.c)
-	$(Q)$(call pc,$(PC_INC),$(SDK),r10,build/pc/$*.c)
+	$(Q)$(call pc,$(PC_INC),$(SDK),$(call pc_release,SDK),build/pc/$*.c)
 
 # the objects make dc gives sections of their own for their data, as
 # config/gcc.mk says: an image's content keeps its definitions in the
 # image's order, each in a section of its own, so a read past one meets the
-# next, and the link's head rows place gdfs.o's and summary.o's by name.
+# next, and the link's head rows place gdfs.o's, summary.o's and
+# card_notice.o's by name.
 # Clang has no -fno-toplevel-reorder: it writes definitions in their
 # source's order, which tools/pclink.py checks
 $(PC_CONTENT_OBJ): PCFLAGS += -fdata-sections
-build/pc/sdk/shinobi/gdfs.o build/pc/loader/sdk/gdfs.o build/pc/modules/summary/summary.o: PCFLAGS += -fdata-sections
+build/pc/sdk/shinobi/gdfs.o build/pc/loader/sdk/gdfs.o build/pc/modules/summary/summary.o \
+	build/pc/modules/alertwnd/card_notice.o: PCFLAGS += -fdata-sections
 
 # An image's content compiles under the game's flags, as under make dc
 $(PC_CONTENT_OBJ): build/pc/%/content.o: build/%/content.c
 	@$(call status,clang,build/$*/content.c)
-	$(Q)$(call pc,$(GAME_INC),$(GAME),r32)
+	$(Q)$(call pc,$(GAME_INC),$(GAME),$(call pc_release,GAME))
 
 # build/pc/report.txt counts the objects that compiled and lists each that
 # failed with its first error, then the errors by kind

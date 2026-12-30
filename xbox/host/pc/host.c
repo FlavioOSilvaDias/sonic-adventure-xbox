@@ -375,7 +375,11 @@ static const char *saves_dir = "build/pc/saves";
 
 static void card_path(int drive, char *out, size_t room)
 {
-    snprintf(out, room, "%s/vmu_%c%d.bin", saves_dir, 'A' + drive / 2, drive % 2 + 1);
+    /* xbox/port/system.c's port_card_region, which Japan's image lacks */
+    uint32_t region = symbol_address(&main_symbols, "port_card_region");
+
+    snprintf(out, room, "%s/vmu_%s%c%d.bin", saves_dir, region != 0 ? (const char *)(uintptr_t)region : "",
+             'A' + drive / 2, drive % 2 + 1);
 }
 
 static int raw_host_card_exists(int drive)
@@ -1303,6 +1307,16 @@ int main(int argc, char **argv)
         if (frame_clock == NULL) {
             fprintf(stderr, "host: HOST_CLOCK=frames, but 1st_read has no _nj_vsync_count_\n");
             return 1;
+        }
+    }
+    /* HOST_LANGUAGE=N: the US and European games' language, a Dreamcast
+     * setting's number: 0 Japanese, 1 English, 2 German, 3 French, 4 Spanish,
+     * 5 Italian (xbox/port/system.c's port_language, which Japan's lacks) */
+    if (getenv("HOST_LANGUAGE") != NULL) {
+        uint32_t language = symbol_address(&main_symbols, "port_language");
+
+        if (language != 0) {
+            *(volatile int *)(uintptr_t)language = atoi(getenv("HOST_LANGUAGE"));
         }
     }
     game_main = (void (*)(void))(uintptr_t)symbol_address(&main_symbols, "main");

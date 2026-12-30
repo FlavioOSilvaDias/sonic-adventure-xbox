@@ -33,11 +33,14 @@ PC_TARGET += -g -gdwarf-4 $(call quoted,-fdebug-prefix-map=$(CURDIR)=.)
 # each of them, and XBOX the port's own (XBOX.md#how-the-port-was-made). It
 # takes no DREAMCAST, whose guards hold the SH-4's instructions, so their
 # other side, the shipped C, or the port's under XBOX, is the port's
-# (PORTS.md#switches)
+# (GCC.md#switches)
 # pc.mk's pc_double defines double as float where SHC's flags make it a
 # float. clang's stddef.h would define max_align_t with long double, which
 # then reads long float, and nothing takes it, so its guard is set
 PC_TARGET += -DNONMATCHING -DXBOX -DNDEBUG -D__CLANG_MAX_ALIGN_T_DEFINED
+# and the build's region with each region's macro, as make dc's
+# (TOOLCHAIN.md#regions)
+PC_TARGET += $(REGION_CPP)
 # Clang reads the tree as make dc's GCC does, the reading tools/csource.py
 # and tools/inline.py model: __clang__ undefined, since the tree's #ifdef
 # __clang__ declarations serve clang-tidy's reading of the shipped side, and
@@ -78,6 +81,9 @@ PC_PORT_HOT += xbox/port/movie.c
 # and the SH-4 FPU's models, which the game calls for each FSRRA and FSCA
 # (xbox/port/fpu.c's exact models, and math.c's FSCA)
 PC_PORT_HOT += xbox/port/fpu.c xbox/port/math.c
+# and the runtime's arctangents, arcsine and fmod, whose place make dc gives
+# SH4ZAM's, so its GCC_HOT names them no more, where the port runs them
+PC_PORT_HOT += $(addprefix sdk/runtime/,_i_atans.c _a_atans.c _i_atn2s.c _i_asins.c _i_fmds.c)
 PC_OPTIMIZE = $(if $(filter $(GCC_HOT) $(PC_PORT_HOT),$<),-O2,-Os)
 PCFLAGS = $(PC_TARGET) $(PC_OPTIMIZE) $(PC_ZEROS_IN_DATA) $(PC_AS_SHC) $(PC_LAYOUT) $(PC_WARNINGS)
 
@@ -132,7 +138,8 @@ SH2C_sdk/ninja/njLtSrcs.c := --picture --declare 'extern const Float fpow_tbl[17
 # place of, which tools/pclink.py leaves out of every image: Shinobi, the
 # disc, pads, cards, timers, interrupts and sound, and Kamui, the PowerVR's
 # driver. PC_SKIPPED is the images the port leaves out: loader, the hand-off
-# to Dream Passport (XBOX.md#goal-and-limits). PC_STUBBED is the images whose
+# to Dream Passport (XBOX.md#goal-and-limits), as sg_dpldr.c is in the US and
+# European games, which xbox/port/system.c's ntLDBrowser replaces. PC_STUBBED is the images whose
 # names nothing defines yet take tools/pclink.py's stubs
 # Kamui's sources but those that build the polygon headers' words and set
 # the renderer's state, which the port keeps, as xbox/port/kamui.c says
@@ -153,6 +160,6 @@ PC_SHINOBI_KEPT := sdk/shinobi/ov_main.c sdk/shinobi/rfiber.c sdk/shinobi/vmsapi
 # (xbox/modules/movie/sdk/njRotateViewYAbsolute.c)
 PC_DROPPED := $(filter-out modules/movie/sdk/njRotateViewYAbsolute.c,$(wildcard modules/movie/sdk/*.c)) \
 	$(patsubst %.src,%.c,$(wildcard modules/movie/sdk/*.src)) $(filter-out $(PC_SHINOBI_KEPT),$(wildcard sdk/shinobi/*)) $(filter-out $(PC_KAMUI_KEPT),$(wildcard sdk/ninja/*_kamui_lib.c)) \
-	sdk/ninja/kmutil_workaround_for_sh_lnk.c
+	sdk/ninja/kmutil_workaround_for_sh_lnk.c sdk/network/sg_dpldr.c
 PC_SKIPPED := loader
 PC_STUBBED := 1st_read

@@ -286,8 +286,17 @@ static void pulley_ride(struct task *task)
      * it falls short of the source's row, which the link refuses; without it,
      * count unmeasured */
     next = (first = (int)(first - 1) < 0 ? 0 : first) + 1;
+#ifdef NONMATCHING
+    if (next >= VARS(work)->path->count ||
+        !path_get_distance(VARS(work)->path, first, &from_distance) ||
+        !path_get_distance(VARS(work)->path, next, &to_distance) ||
+        to_distance <= from_distance) {
+        return;
+    }
+#else
     path_get_distance(VARS(work)->path, first, &from_distance);
     path_get_distance(VARS(work)->path, next, &to_distance);
+#endif
     sample.distance = from_distance;
     if (path_sample(VARS(work)->path, &sample)) {
         from.x = sample.pos.x;
@@ -296,6 +305,11 @@ static void pulley_ride(struct task *task)
         from_ang.x = sample.smooth_x;
         from_ang.z = sample.smooth_z;
     }
+#ifdef NONMATCHING
+    else {
+        return;
+    }
+#endif
     sample.distance = to_distance;
     if (path_sample(VARS(work)->path, &sample)) {
         to.x = sample.pos.x;
@@ -304,6 +318,11 @@ static void pulley_ride(struct task *task)
         to_ang.x = sample.smooth_x;
         to_ang.z = sample.smooth_z;
     }
+#ifdef NONMATCHING
+    else {
+        return;
+    }
+#endif
     sample.distance = VARS(work)->distance - PULLEY_SPEED;
     if (sample.distance < 0.0F) {
         sample.distance = 0.0F;
@@ -321,10 +340,20 @@ static void pulley_ride(struct task *task)
         work->ang.y = (Angle)(atan2f(ahead.x, ahead.z) * ANGLE_PER_RADIAN);
         njPopMatrix(1);
     }
+#ifdef NONMATCHING
+    else {
+        return;
+    }
+#endif
     along = (distance = njDistanceP2P)(&from, &pos);
     /* this call's result, the distance from to to pos, goes unread */
     distance(&to, &pos);
     span = distance(&from, &to);
+#ifdef NONMATCHING
+    if (span <= 0.0F) {
+        return;
+    }
+#endif
     sag = span * PULLEY_SAG;
     SAG(work) = sag;
     drop = sag * njSin((Angle)(along * 180.0F / span * ANGLE_PER_DEGREE));
@@ -350,6 +379,14 @@ static void pulley_ride(struct task *task)
         pulley_hold(&pos, work);
     }
     RIDE_STEPS(work)++;
+#if REGION > REGION_JAPAN
+    /* @hack redundant: a never-run push, which puts the cables' 0.5 in FR14
+     * and the length in FR13 (0x0c908152 to 0x0c90816c); without it, 4 of
+     * 635 words differ */
+    if (0) {
+        njPushMatrix(NULL);
+    }
+#endif
     njPushMatrix(NULL);
     njTranslate(NULL, work->pos.x, work->pos.y, work->pos.z);
     TURN_VIA(njRotateY, work->ang.y + 0x4000, ang);
@@ -403,8 +440,17 @@ static void pulley_draw_span(struct task *task, Uint32 index, Uint8 parked)
      * at 0x0c9089ca; without it, count unmeasured */
     first = (int)(first - 1) < 0 ? 0 : first;
     next = first + 1;
+#ifdef NONMATCHING
+    if (next >= VARS(work)->path->count ||
+        !path_get_distance(VARS(work)->path, first, &from_distance) ||
+        !path_get_distance(VARS(work)->path, next, &to_distance) ||
+        to_distance <= from_distance) {
+        return;
+    }
+#else
     path_get_distance(VARS(work)->path, first, &from_distance);
     path_get_distance(VARS(work)->path, next, &to_distance);
+#endif
     /* @hack redundant: pulley_origin copied to origin, which is never read;
      * without it, the function is 18 bytes shorter and 192 of 254 words
      * differ */
@@ -416,12 +462,22 @@ static void pulley_draw_span(struct task *task, Uint32 index, Uint8 parked)
         from.y = sample.pos.y;
         from.z = sample.pos.z;
     }
+#ifdef NONMATCHING
+    else {
+        return;
+    }
+#endif
     sample.distance = to_distance;
     if (path_sample(VARS(work)->path, &sample)) {
         to.x = sample.pos.x;
         to.y = sample.pos.y;
         to.z = sample.pos.z;
     }
+#ifdef NONMATCHING
+    else {
+        return;
+    }
+#endif
     if (parked == 1) {
         njSetTexture(&obj_mountain_texlist);
         njPushMatrix(NULL);
@@ -458,6 +514,7 @@ static void pulley_draw_cable(NJS_POINT3 *from, NJS_POINT3 *to)
 {
     NJS_POINT3 middle;
     NJS_VECTOR dir;
+#if REGION <= REGION_JAPAN
     /* @hack redundant: origin set and never read, which gives the frame 52
      * bytes (ADD #-52,R15 at 0x0c908c48); without it, the frame is 40, the
      * function is 18 bytes shorter and 118 of 123 words differ */
@@ -473,6 +530,20 @@ static void pulley_draw_cable(NJS_POINT3 *from, NJS_POINT3 *to)
      * pulley_cable_model's address in R4 for the store of r (0x0c908d04); by
      * name, the pool holds r's address, the function is 2 bytes shorter and
      * 24 of 123 words differ */
+#else
+    /* @hack redundant: origin set and never read, which gives the frame 44
+     * bytes (ADD #-44,R15 at 0x0c90864c); without it, the function is 36
+     * bytes shorter and 127 of 160 words differ */
+    NJS_VECTOR origin = {0.0F, 0.0F, 0.0F};
+    Float length;
+    Float half;
+    Angle ang_x;
+    Angle ang_y;
+    /* @hack spelling: the model through a local, which keeps
+     * pulley_cable_model's address in R4 for the store of r (0x0c908704); by
+     * name, the pool holds r's address, the function is 4 bytes longer and
+     * 26 of 160 words differ */
+#endif
     NJS_MODEL *model;
 
     middle.x = (from->x + to->x) * 0.5F;
@@ -490,6 +561,16 @@ static void pulley_draw_cable(NJS_POINT3 *from, NJS_POINT3 *to)
     njTranslate(NULL, middle.x, middle.y, middle.z);
     TURN(njRotateX, ang_x);
     TURN(njRotateY, ang_y);
+#if REGION > REGION_JAPAN
+    /* @hack redundant: never-run stores of length and 0.5F, which keep
+     * length live past half and give 0.5F one more use, so length takes FR13,
+     * half FR14 and 0.5F FR15 (0x0c9086ac); without them, 75 of 160 words
+     * differ */
+    if (0) {
+        middle.x = length;
+        middle.z = 0.5F;
+    }
+#endif
     model = &pulley_cable_model;
     /* draw_model's view test reads the model's radius, which takes half the
      * cable's length */

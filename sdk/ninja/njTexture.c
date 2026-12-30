@@ -14,6 +14,13 @@
 #define TEXTURE_ADDRESS_MASK 0x1fffff
 #define TEXTURE_ADDRESS_MAX 0x100000
 
+#if REGION > REGION_JAPAN
+/* the texture load requests' mode and their next index, which njGlobal.c
+ * defines */
+extern Int _nj_loadtexreq_mode_;
+extern Int _nj_loadtexreq_i_;
+
+#endif
 void njInitTextureGlobalIndex(Uint32 globalIndex)
 {
     if (globalIndex >= 0xfffffff0) {
@@ -35,6 +42,10 @@ void njInitTexture(NJS_TEXMEMLIST *addr, Uint32 n)
 {
     njInitTexMemList(addr, n);
     _nj_current_texture_path[0] = '\0';
+#if REGION > REGION_JAPAN
+    _nj_loadtexreq_mode_ = 2;
+    _nj_loadtexreq_i_ = 0;
+#endif
     _nj_tex_err_surface.Type = 0;
     _nj_tex_err_surface.BitDepth = 0;
     _nj_tex_err_surface.PixelFormat = 0;
@@ -121,7 +132,12 @@ Sint32 njSetTextureNum(Uint32 n)
             return -1;
         }
         _nj_current_ctx_->TexturePARAMBUFFER = texture;
+#ifdef NONMATCHING
+        /* Kamui's global parameter isn't built, as njColorBlendingMode
+         * says */
+#else
         kmSetVertexRenderState(_nj_current_ctx_);
+#endif
     }
     return 1;
 }
@@ -151,6 +167,7 @@ void njSetTexturePath(const char *path)
     _builtin_strcpy(_nj_current_texture_path, path);
 }
 
+#if REGION <= REGION_JAPAN
 /* 1 once the last texture transfer has ended, else -1 */
 Sint32 njLoadTextureFinishDMA(void)
 {
@@ -160,6 +177,7 @@ Sint32 njLoadTextureFinishDMA(void)
     return -1;
 }
 
+#endif
 /* compact texture memory, then recompute the header words of each of addr's n
  * records that isn't free */
 void njGarbageTexture(NJS_TEXMEMLIST *addr, Uint32 n)

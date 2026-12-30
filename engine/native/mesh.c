@@ -55,18 +55,9 @@ static struct {
     struct polygon *P32 first, *P32 last;
 } buckets[BUCKETS];
 
-/* the land near two players far apart can ask more polygons than the pool
- * lends: Sonic's and Tails' in Lost World and Final Egg, and the racers' in
- * Tails' Ice Cap. collision_mesh_update then leaves one mesh short of its
- * model and each mesh after it empty. the searches read an empty mesh's
- * first polygon through null, and polygon_find_floor's skip can step past a
- * short mesh's last. the console reads the bottom of its memory there. a
- * host's read of null ends the game. so a mesh that leaves the pool none to
- * lend ends at end_polygon, and an empty one is end_polygon alone. the
- * translated floor search reads one center past its last candidate, so the
- * terminator lies beyond every finite window. its corners are one point, so
- * a walk of the whole list takes no surface from it. last still names the
- * last real polygon so freeing the mesh unlinks it */
+/* the translated floor search reads one center past its last candidate.
+ * the terminator lies beyond every finite window and owns no pool slot.
+ * last still names the last real polygon so freeing the mesh unlinks it */
 static struct polygon end_polygon = {.center = {INFINITY, INFINITY, INFINITY}};
 
 #define LIST_MARK                                                              \

@@ -55,14 +55,19 @@ _Static_assert(0x00040000u + 0x00004000u + 0x00030000u + 0x00004000u + 0x0000800
                "PORT_LISTS_SIZE is the lists' sizes' sum");
 
 volatile struct kmi_device_extension kmiDeviceExtension;
-extern struct kmi_global_parameter kmiGlobalWork;
+struct kmi_interrupt_statistics kmiIntStatisticData; /* interupt_kamui_lib.c's */
 KMCURRENTLISTSTATE kmiCurrentListState;
 KMDWORD kmiCurrentListType;
 PKMDWORD *kmiCurrentVertexBuff;
 PKMDWORD *kmiDstVertexBuffer;
 PKMDWORD kmi_write_pointers[LISTS];
+/* the US and European games' Kamui names a bank's five bases as a record */
+#if REGION <= REGION_JAPAN
 PKMDWORD kmi_list_bases[2][LISTS];
-PKMDWORD *kmi_banks[2] = {kmi_list_bases[0], kmi_list_bases[1]};
+#else
+struct kmi_list_bases kmi_list_bases[2];
+#endif
+PKMDWORD *kmi_banks[2] = {(PKMDWORD *)&kmi_list_bases[0], (PKMDWORD *)&kmi_list_bases[1]};
 PKMDWORD kmi_list_starts[LISTS];
 
 /* the PowerVR's registers by their offsets, which kmiWriteRegister keeps
@@ -582,7 +587,7 @@ KMSTATUS kmSetSystemConfiguration(PKMSYSTEMCONFIGSTRUCT pSystemConfigStruct)
     int k;
 
     for (k = 0; k < LISTS; k++) {
-        kmi_list_bases[0][k] = kmi_list_bases[1][k] = LIST_BASE(k);
+        kmi_banks[0][k] = kmi_banks[1][k] = LIST_BASE(k);
     }
     start_lists();
     kmiFBinit();

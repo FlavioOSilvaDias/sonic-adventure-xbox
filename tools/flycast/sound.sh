@@ -42,8 +42,8 @@ for poke in $(echo "$pokes" | tr ',' ' '); do
     sym=${rest%%:*} tail=${rest#*:}
     off=0
     case $sym in *+*) off=${sym#*+} sym=${sym%%+*} ;; esac
-    addr=$(awk -v s="$sym" '$2 == s { print $1; exit }' config/1st_read/symbols.txt)
-    [ -n "$addr" ] || { echo "sound.sh: no symbol $sym in config/1st_read/symbols.txt" >&2; exit 1; }
+    addr=$(awk -v s="$sym" '$2 == s { print $1; exit }' config/jp/1st_read/symbols.txt)
+    [ -n "$addr" ] || { echo "sound.sh: no symbol $sym in config/jp/1st_read/symbols.txt" >&2; exit 1; }
     flypokes="$flypokes${flypokes:+,}$at:$(printf '0x%08x' $((addr + off))):$tail"
 done
 mkdir -p "$fly/compare"

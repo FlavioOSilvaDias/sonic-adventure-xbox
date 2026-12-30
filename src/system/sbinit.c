@@ -16,15 +16,32 @@
 #define HEAP_SIZE 0x100000
 #define MEMORY_END ((((Uint32)_BSG_END) & 0xe0000000) | 0x0d000000)
 
+#ifdef XBOX
+/* the port's pads take no DMA buffers (xbox/port/pads.c's pdInitPeripheral),
+ * and 1ST_READ.BIN's data has no room to spare in its area */
+#define PAD_BUFFER_SIZE 0
+#else
 #define PAD_BUFFER_SIZE (1024 * 24 * 2)
+#endif
 
 /* GD filesystem limits: open files, directory entries and init attempts */
 #define GD_FILES 8
+#if REGION <= REGION_JAPAN
 #define GD_ENTRIES 1920
+#else
+#define GD_ENTRIES 2100
+#endif
 #define GD_TRIES 8
 
 /* advance to the next 32-byte boundary, even if already aligned.
  * callers reserve 32 extra bytes for this adjustment */
+#if REGION > REGION_JAPAN
+/* the bytes of a directory of n entries in US 1.005's GD file system: 4
+ * fewer than shinobi.h's GDFS_DIRREC_SIZE (debug/host.c's storage starts
+ * there), as the loader's are */
+#define GD_DIRECTORY_SIZE(n) (GDFS_DIRREC_SIZE(n) - 4)
+
+#endif
 #define ALIGN_32(buffer) ((void *)(((Uint32)(buffer) & ~31) + 32))
 
 /* the end of the last bss section, as the linker puts it */
@@ -33,7 +50,11 @@ extern Uint8 *_BSG_END;
 static Uint8 pad_recv_buffer[PAD_BUFFER_SIZE + 32];
 static Uint8 pad_send_buffer[PAD_BUFFER_SIZE + 32];
 static Uint8 gd_work[GDFS_WORK_SIZE(GD_FILES) + 32];
+#if REGION <= REGION_JAPAN
 static Uint8 gd_directory[GDFS_DIRREC_SIZE(GD_ENTRIES) + 32];
+#else
+static Uint8 gd_directory[GD_DIRECTORY_SIZE(GD_ENTRIES) + 32];
+#endif
 
 void sbInitSystem(Int mode, Int frame, Int count)
 {
@@ -74,11 +95,21 @@ void sbInitSystem(Int mode, Int frame, Int count)
         sbExitSystem();
         syBtExit();
     }
+#if REGION == REGION_EUROPE
+    gdFsChangeDir("SONICAD");
+#else
     gdFsChangeDir("SONICADV");
+#endif
 }
 
 void sbExitSystem(void)
 {
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+    /* stop the TMU2 stall watchdog before shutting down interrupts/BIOS */
+    crash_stop();
+#endif
+#endif
     gdFsFinish();
     syRtcFinish();
     pdExitPeripheral();

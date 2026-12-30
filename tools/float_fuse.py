@@ -1,7 +1,8 @@
 """Wrap each product the tool's rule of SHC's fusion leaves unfused, and
 write as an addition each += of a product the rule fuses where GCC
-wouldn't, for tools/floats.py on R26's and R32's routes. R10 fuses no
-product, so fuse() takes nothing on its route.
+wouldn't, for tools/floats.py on R26's, R32's and 5.1 R03's routes. R10
+fuses no product, so fuse() takes nothing on its route. 5.1 R03 fuses the
+products R32 does in each of 30 probes of the rule's cases, compiled by both.
 
 The tool takes R26's and R32's fusion as this rule, which probes of each
 case under R32 bear out. A floating run of + and - holds its operands in
@@ -15,8 +16,8 @@ and so are a unary -'s operand and a product with a negated factor, where
 the - negates a floating value. An assignment bounds a run, so
 c - -(a * b) adds the product, where x -= -(a * b) subtracts it negated.
 
-GCC, under the -ffp-contract=on dc.mk gives an object R26 or R32 builds,
-fuses a product a run subtracts, or subtracts from, too, by FNEG and FMAC.
+GCC, under -ffp-contract=on, fuses a product a run subtracts, or subtracts
+from, too, by FNEG and FMAC.
 It also fuses a constant product whose value rounds, which SHC folds, as
 -frounding-math leaves the product to run time. So the tool wraps each
 floating product of a function's statements and automatic objects'
@@ -107,7 +108,7 @@ def fuse(toks, scopes, route, plan):
     addition under route on the tree's lines of toks, GCC's preprocessed C as
     marked() gives it, whose declarations scopes, its Scopes, reads; and give
     the problems, each naming its file and line."""
-    if route.release not in ('r26', 'r32'):
+    if route.release not in ('r26', 'r32', 'v51r03'):
         return []
     chains = Chains(toks, scopes, route)
     chains.read(0, len(toks))

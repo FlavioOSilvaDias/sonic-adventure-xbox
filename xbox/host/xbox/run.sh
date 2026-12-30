@@ -85,11 +85,14 @@ if [ ! -f build/xbox/textures.pak ] || [ ! -d build/xbox/stubs ]; then
     rm -rf build/xbox/stubs build/xbox/packs/disc.pak
     build/xbox/xboxtex build/xbox/textures.pak build/disc -stubs build/xbox/stubs ${XBOXTEX_FLAGS:-}
 fi
-# the sound pack, the banks' samples converted ahead (xbox/host/xbox/xboxsnd.c)
+# the sound pack, the banks' samples converted ahead (xbox/host/xbox/xboxsnd.c),
+# from the game's folder of the disc: SONICAD on Europe's, SONICADV on the others
+disc_dir=build/disc/SONICADV
+[ -d "$disc_dir" ] || disc_dir=build/disc/SONICAD
 if [ ! -x build/xbox/xboxsnd ] || [ xbox/host/xbox/xboxsnd.c -nt build/xbox/xboxsnd ] ||
     [ xbox/host/xbox/sndpack.h -nt build/xbox/xboxsnd ] || [ ! -f build/xbox/sounds.pak ]; then
     cc -O2 -o build/xbox/xboxsnd xbox/host/xbox/xboxsnd.c
-    build/xbox/xboxsnd build/xbox/sounds.pak build/disc/SONICADV
+    build/xbox/xboxsnd build/xbox/sounds.pak "$disc_dir"
 fi
 # the packs (pack.py), in build/xbox/packs: modules.pak with each build; the
 # Dreamcast disc's three where one is missing or older than what makes it

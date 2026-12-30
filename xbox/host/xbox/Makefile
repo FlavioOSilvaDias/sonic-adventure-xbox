@@ -64,10 +64,13 @@ $(NXAUDIO)/passthrough.out: $(NXAUDIO)/passthrough.a56
 	$(DSP56300_ASM) -f lod -o $@ $< 2>/dev/null
 $(NXAUDIO)/audio_core.obj: $(NXAUDIO)/passthrough.out
 
+# the disc's sound driver, in SONICAD/ on Europe's disc
+SOUND_DRIVER := $(firstword $(wildcard $(CURDIR)/../../../build/disc/SONICADV/MASARU.DRV \
+	$(CURDIR)/../../../build/disc/SONICAD/MASARU.DRV) $(CURDIR)/../../../build/disc/SONICADV/MASARU.DRV)
 $(SOUND_BUILD)/driver.inc: $(CURDIR)/../../../tools/arm2c.py $(CURDIR)/driver_roots.txt \
-		$(CURDIR)/../../../build/disc/SONICADV/MASARU.DRV
+		$(SOUND_DRIVER)
 	mkdir -p $(SOUND_BUILD)
-	python3 $(CURDIR)/../../../tools/arm2c.py $(CURDIR)/../../../build/disc/SONICADV/MASARU.DRV $@ --idle 0x194 \
+	python3 $(CURDIR)/../../../tools/arm2c.py $(SOUND_DRIVER) $@ --idle 0x194 \
 		--roots $(CURDIR)/driver_roots.txt
 $(FLYCAST)/core/hw/arm7/arm7.obj: $(SOUND_BUILD)/driver.inc $(FLYCAST)/core/hw/arm7/arm-new.h
 

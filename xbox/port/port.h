@@ -29,7 +29,7 @@
 #define PORT_RENDER (PORT_VRAM + PORT_VRAM_SIZE)
 #define PORT_RENDER_SIZE 0x00a00000u
 /* what of it the renderer's tables use, and the Xbox host maps: the rest is
- * address space only. 3.5 MB: the tables take 3,511 KB (render.c) */
+ * address space only. 3.5 MB: the tables take 3,576 KB (render.c) */
 #define PORT_RENDER_USED 0x00380000u
 #define PORT_MOVIE (PORT_RENDER + PORT_RENDER_SIZE)
 #define PORT_MOVIE_SIZE 0x00500000u

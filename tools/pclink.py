@@ -143,11 +143,13 @@ def script(origin, code, rows, inputs, bindings):
     lines = [f'/* written by tools/pclink.py */', 'ENTRY(image_origin)', 'SECTIONS', '{',
              f'  . = 0x{origin:08x};', '  image_origin = .;', '  .head : {']
     lines += [x for x in map(place, heads) if x]
-    lines += ['  }', '  .rodata : { *(.rodata .rodata.*) }',
-              '  .data : { *(.data .data.*) }', '  .bss : { *(.bss .bss.* COMMON) }', '  .tail : {']
+    lines += ['  }', '  .rodata : { *(.rodata .rodata.* .rodata_*) }',
+              '  .data : { *(.data .data.* .data_*) }', '  .bss : { *(.bss .bss.* .bss_* COMMON) }', '  .tail : {']
     lines += [x for x in map(place, tails) if x]
     lines += ['  }', '  image_end = .;', f'  . = 0x{code:08x};', '  image_code = .;',
-              '  .text : { *(.text .text.*) }', '  image_code_end = .;',
+              # the game's cold and last code too (LINKED_LAST's .text_last.NAME), which
+              # must lie before image_code_end, where the image's code ends
+              '  .text : { *(.text .text.* .text_*) }', '  image_code_end = .;',
               '  /DISCARD/ : { *(.comment) *(.note .note.*) }', '}']
     lines += [f'{name} = 0x{value:08x};' for name, value in sorted(bindings.items())]
     return '\n'.join(lines) + '\n'

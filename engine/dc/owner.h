@@ -18,11 +18,52 @@
  * sa_present_mode calls owner_sixty once a frame */
 void owner_sixty(int on);
 /* discard the overflowed bank's polygon DMA and pending list-end events.
- * the Kamui request queues implement this alongside their interrupt handler */
+ * the Kamui request queues implement this alongside their interrupt handler.
+ * a texture transfer ahead of the polygons ends only in that handler, so the
+ * caller runs in the foreground with the level 6 interrupt enabled, as
+ * owner.c's flips and kmResetPointer do */
 void owner_discard_lists(void);
 /* kmFlipFrameBuffer for a split frame's first picture. at 60 fps its flip
  * waits for no vblank. it goes on once the tile accelerator has the lists
  * and the next slot's bank is free */
 KMSTATUS owner_flip_on(void);
+
+#ifdef OWNER_PICTURES
+enum { STOP_ON_REFUSAL = 1, STOP_ON_HOLD = 2, FROZEN = 4, RESTART = 8 };
+enum { MAIN_RECORDS = 32, IRQ_RECORDS = 64 };
+
+struct picture_record {
+    KMDWORD sequence, tick, mark, serial, detail;
+};
+
+/* Each mark counts in events[mark - 1]. The foreground writes the
+ * first four counts and the presenter results. The handler writes
+ * the remaining counts and the display figures. Each set of event
+ * counts must add up to its ring's published count. */
+enum { PICTURE_EVENTS = 11, PICTURE_RESULTS = 12 };
+struct picture_totals {
+    KMDWORD events[PICTURE_EVENTS];
+    KMDWORD results[PICTURE_RESULTS];
+    KMDWORD extra_steps, first_flips, late_pairs;
+    KMDWORD overflows, unfinished, fast_holds, render_pending;
+    KMDWORD field_skips, blocked;
+    KMDWORD pipeline[8];
+    KMDWORD streak, longest;
+};
+
+struct picture_history {
+    KMDWORD control, main_count, irq_count;
+    struct picture_record main[MAIN_RECORDS];
+    struct picture_record irq[IRQ_RECORDS];
+    KMDWORD generation;
+    struct picture_totals totals;
+};
+extern volatile struct picture_history owner_pictures;
+
+/* The readout supplies the step that just finished and the outcome it
+ * would display. The owner adds the slot and interrupt history. */
+void owner_note_step(KMDWORD step);
+void owner_note_result(KMDWORD result, int refused);
+#endif
 
 #endif

@@ -1490,7 +1490,11 @@ static void raw_get_date(int fields[7])
 /* memory cards: E:\SONICADV\vmu_A1.bin and the like */
 static void card_path(int drive, char *out, size_t room)
 {
-    snprintf(out, room, "E:\\SONICADV\\vmu_%c%d.bin", 'A' + drive / 2, drive % 2 + 1);
+    /* xbox/port/system.c's port_card_region, which Japan's image lacks */
+    ULONG region = symbol_address(&main_symbols, "port_card_region");
+
+    snprintf(out, room, "E:\\SONICADV\\vmu_%s%c%d.bin", region != 0 ? (const char *)(uintptr_t)region : "",
+             'A' + drive / 2, drive % 2 + 1);
 }
 
 static int raw_card_exists(int drive)
@@ -2845,6 +2849,33 @@ static DWORD __stdcall run_game(LPVOID unused)
               wide ? "on" : "off", asked, dashboard ? "on" : "off",
               fast ? "on" : "off",
               toggles != 0 && chosen != 0 ? "" : ", but the images have no port_toggles or port_chosen");
+    }
+    /* the US and European games' language (xbox/port/system.c's
+     * port_language, a Dreamcast setting's number): HOST_LANGUAGE's, or the
+     * dashboard's. Japan's image has no port_language */
+    {
+        ULONG language = symbol_address(&main_symbols, "port_language");
+
+        if (language != 0) {
+            /* by the dashboard's number: none, English, Japanese, German,
+             * French, Spanish, Italian. any other is English */
+            static const int languages[] = {1, 1, 0, 2, 3, 4, 5};
+            ULONG type, length, dashboard = 0;
+            int number;
+
+            if (ExQueryNonVolatileSetting(XC_LANGUAGE, &type, &dashboard, sizeof dashboard, &length) != 0 ||
+                dashboard >= sizeof languages / sizeof languages[0]) {
+                dashboard = 0;
+            }
+            number = languages[dashboard];
+            if (setting("HOST_LANGUAGE") != NULL) {
+                unsigned long asked = strtoul(setting("HOST_LANGUAGE"), NULL, 10);
+
+                number = asked <= 5 ? (int)asked : 1;
+            }
+            *(volatile int *)language = number;
+            logf_("host: language %d (the dashboard's setting is %lu)\n", number, dashboard);
+        }
     }
     /* the movies play where D:\movies.pak holds them. HOST_MOVIES=0, or no
      * pack, makes each end as it starts (movie.c's port_movie_skip) */

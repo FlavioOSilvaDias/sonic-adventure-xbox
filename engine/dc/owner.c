@@ -22,8 +22,9 @@
  * texture_render and slots_held only to 0, so its handler doesn't read them.
  *
  * at 60 fps the owner runs the frame owner.h describes, and at 30 Kamui's,
- * except that both rates discard outstanding polygon DMA after ISP overflow.
- * ENGINE.md#dreamcast gives the seam it replaces */
+ * except that both rates discard outstanding polygon DMA after ISP overflow,
+ * and that an overflow leaves a slot that renders as it is. ENGINE.md#dreamcast
+ * gives the seam it replaces */
 #include <kamui.h>
 #include <kmistat.h>
 #include <machine.h>
@@ -166,8 +167,10 @@ static const struct list_header empty_header = {
     0x00000000,
     {0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff}};
 
-/* the bank kmRender gives kmiFlipVertexBuffer, switched by each render */
-static KMDWORD vertex_bank;
+/* the bank kmRender gives kmiFlipVertexBuffer, switched by each render.
+ * make dc's kmsurfac reads it for kmSetFramebufferTexture in place of its
+ * own */
+KMDWORD owner_vertex_bank;
 /* the field the last vblank began */
 static KMDWORD field;
 static KMDWORD field_toggle = 1;
@@ -195,6 +198,183 @@ static struct plane {
     KMDWORD depth;
 } planes[SLOTS];
 
+#ifdef OWNER_PICTURES
+/* The debugger reads owner_pictures as little-endian words. A foreground
+ * write can straddle an interrupt. Each writer has its own ring and
+ * publishes the sequence last, so even a stopped write is recognizable.
+ * tools/pictures.py joins the two streams by timer count. */
+enum picture_mark {
+    STEP = 1,
+    REQUEST,
+    FLIP,
+    RESULT,
+    BLANK,
+    LISTS_DONE,
+    STARTED,
+    FINISHED,
+    SELECTED,
+    HELD,
+    SKIPPED
+};
+_Static_assert((int)SKIPPED == PICTURE_EVENTS,
+               "the recorder counts every mark");
+
+enum { COMPLETE, OVERFLOW, UNFINISHED };
+enum { FAST = 1, BLOCKED = 2, TRANSFER = 4, QUEUED = 8, RENDER = 16 };
+volatile struct picture_history owner_pictures
+    __attribute__((used, externally_visible));
+
+static KMDWORD simulation, requested;
+static volatile KMDWORD pictures[SLOTS];
+static KMDWORD selected, blank_status;
+static volatile int paused;
+static KMDWORD finished[SLOTS];
+
+/* The totals outlive both rings. Increment the event count before
+ * touching any other total. Until note publishes the new ring count,
+ * a debugger sees the mismatch and can still read earlier records. */
+static void count_picture(KMDWORD mark, KMDWORD detail)
+{
+    volatile struct picture_totals *t = &owner_pictures.totals;
+    KMDWORD kind = mark & 255;
+
+    t->events[kind - 1]++;
+    switch (kind) {
+    case STEP:
+        if (detail > 1) {
+            t->extra_steps++;
+        }
+        break;
+    case FLIP:
+        if (detail) {
+            t->first_flips++;
+        }
+        break;
+    case RESULT:
+        /* overlay_end packs the presenter result in the low byte
+         * and lateness above it. A pair can still miss its deadline. */
+        if ((detail & 255) < PICTURE_RESULTS) {
+            t->results[detail & 255]++;
+        }
+        if ((detail & 255) == 1 && (detail >> 8)) {
+            t->late_pairs++;
+        }
+        break;
+    case SELECTED:
+        if (detail == OVERFLOW) {
+            t->overflows++;
+        } else if (detail == UNFINISHED) {
+            t->unfinished++;
+        }
+        t->streak = 0;
+        break;
+    case SKIPPED:
+        if (detail) {
+            t->field_skips++;
+        }
+        break;
+    case HELD:
+        t->pipeline[detail >> 2]++;
+        if (detail & BLOCKED) {
+            t->blocked++;
+        }
+        if (detail & FAST) {
+            t->fast_holds++;
+        }
+        if (blank_status & INT_RENDER_END_TSP) {
+            t->render_pending++;
+        }
+        if (++t->streak > t->longest) {
+            t->longest = t->streak;
+        }
+        break;
+    }
+}
+
+static void note(volatile struct picture_record *records,
+                 volatile KMDWORD *count, KMDWORD mask, KMDWORD mark,
+                 KMDWORD serial, KMDWORD detail)
+{
+    KMDWORD index = *count;
+    volatile struct picture_record *record = &records[index & mask];
+
+    if (paused || (owner_pictures.control & (FROZEN | RESTART))) {
+        return;
+    }
+    record->sequence = index;
+    record->tick = ~TCNT0;
+    record->mark = mark;
+    record->serial = serial;
+    record->detail = detail;
+    count_picture(mark, detail);
+    record->sequence = index + 1;
+    *count = index + 1;
+}
+
+#define NOTE_MAIN(mark, serial, detail)                                        \
+    note(owner_pictures.main, &owner_pictures.main_count, MAIN_RECORDS - 1,    \
+         mark, serial, detail)
+#define NOTE_IRQ(mark, serial, detail)                                         \
+    note(owner_pictures.irq, &owner_pictures.irq_count, IRQ_RECORDS - 1, mark, \
+         serial, detail)
+#define SLOT_MARK(mark, slot) ((mark) | ((slot) << 8))
+
+/* The 30 fps path can hold before show_rendered gets to look. In
+ * either case, sample the pipeline after timeouts and before starting
+ * another render. A write slot can be open even while the CPU is idle. */
+static int slot_waits(void);
+
+static void note_hold(KMDWORD detail)
+{
+    if (DEVICE.ta_busy) {
+        detail |= TRANSFER;
+    }
+    if (slot_waits()) {
+        detail |= QUEUED;
+    }
+    if (DEVICE.render_busy) {
+        detail |= RENDER;
+    }
+    NOTE_IRQ(HELD, selected, detail);
+}
+
+void owner_note_step(KMDWORD step)
+{
+    /* Only the foreground resets the recording. RESTART keeps the
+     * handler from publishing until the last store. Keep the picture
+     * numbers since older slots can still reach the display. */
+    if (step == 0 && ((owner_pictures.control & RESTART) ||
+                      (paused && !(owner_pictures.control & FROZEN)))) {
+        owner_pictures.control |= RESTART;
+        owner_pictures.main_count = owner_pictures.irq_count = 0;
+        owner_pictures.totals = (struct picture_totals){0};
+        owner_pictures.generation++;
+        paused = 0;
+        owner_pictures.control &= STOP_ON_REFUSAL | STOP_ON_HOLD;
+    }
+    NOTE_MAIN(STEP, ++simulation, step);
+}
+
+/* Keep both writers stopped until step zero can reset both histories,
+ * even if the debugger clears FROZEN between interrupts. */
+static void freeze_pictures(void)
+{
+    paused = 1;
+    owner_pictures.control = FROZEN;
+    owner_pictures.totals.streak = 0;
+}
+
+void owner_note_result(KMDWORD result, int refused)
+{
+    NOTE_MAIN(RESULT, requested, result);
+    if (refused && !paused &&
+        (owner_pictures.control & (RESTART | STOP_ON_REFUSAL)) ==
+            STOP_ON_REFUSAL) {
+        freeze_pictures();
+    }
+}
+#endif
+
 /* kmsurfac's, which kamui.h doesn't declare: write kmiDummyOpaque at the
  * opaque list's write pointer */
 void kmiSetOpaqueDummy(void);
@@ -207,16 +387,17 @@ static int owned(void)
 }
 
 /* reset the tile accelerator and open bank's lists, whose ends the handler
- * counts from here */
+ * counts from here. an overflow up to the reset is the old input's, which
+ * the reset ends, so the bank opens without one */
 static void open_bank(KMDWORD bank)
 {
     if (bank_overflow) {
         owner_discard_lists();
         DEVICE.ta_busy = 0;
-        bank_overflow = 0;
     }
     kmiWriteRegister(SOFT_RESET_REG, RESET_TA);
     kmiWriteRegister(SOFT_RESET_REG, 0);
+    bank_overflow = 0;
     kmiWriteRegister(TA_OL_BASE_REG, DEVICE.ta_bank[bank].ol_base);
     kmiWriteRegister(TA_OL_LIMIT_REG, DEVICE.ta_bank[bank].ol_limit);
     kmiWriteRegister(TA_ISP_BASE_REG, DEVICE.ta_bank[bank].isp_base);
@@ -249,8 +430,11 @@ static void cut_back(KMDWORD slot, KMDWORD direct)
     }
 }
 
-/* end the write slot's buffered lists and size them. an empty direct list is
- * sent a header, so that the tile accelerator has a list to end */
+/* end the write slot's buffered lists and size them. kmiCopyDummyGlobalData
+ * opened each buffered list in use with a header, which kmiFlipVertexBuffer
+ * starts each list past. so none has a size of 0, which send_buffered would
+ * skip, end and all, while lists_sent waits for its end. an empty direct list
+ * is sent a header, so that the tile accelerator has a list to end */
 KMSTATUS kmRender(void)
 {
     KMDWORD slot = DEVICE.write_slot;
@@ -263,6 +447,10 @@ KMSTATUS kmRender(void)
     if (!owned()) {
         return KMSTATUS_NOT_IMPLEMENTED;
     }
+#ifdef OWNER_PICTURES
+    pictures[slot] = ++requested;
+    NOTE_MAIN(SLOT_MARK(REQUEST, slot), requested, simulation);
+#endif
     if ((DEVICE.capabilities & KMI_CAP_DUMMY_OPAQUE) && DEVICE.opaque_opb &&
         DEVICE.translucent_opb && DEVICE.presort) {
         kmiSetOpaqueDummy();
@@ -304,8 +492,8 @@ KMSTATUS kmRender(void)
         kmiMemCopy4(queue, &header, sizeof(header));
         prefetch(queue);
     }
-    vertex_bank = (vertex_bank + 1) & 1;
-    kmiFlipVertexBuffer(vertex_bank);
+    owner_vertex_bank = (owner_vertex_bank + 1) & 1;
+    kmiFlipVertexBuffer(owner_vertex_bank);
     return KMSTATUS_SUCCESS;
 }
 
@@ -327,7 +515,10 @@ static int send_list(KMDWORD slot, const KMDWORD *data, KMDWORD bytes)
 }
 
 /* send slot's buffered lists, each with its end, by DMA. while
- * common_modifier is set, its words go ahead of each modifier list */
+ * common_modifier is set, its words go ahead of each modifier list. both
+ * lists' requests then name the one common buffer, whose type word the second
+ * sets, maybe before the first's transfer reads it, as in Kamui's. only
+ * kmfSetCommonModifier sets common_modifier, and the game never calls it */
 static void send_buffered(KMDWORD slot, KMDWORD direct)
 {
     KMDWORD list;
@@ -390,6 +581,9 @@ static KMSTATUS flip(int go_on)
     if (!owned()) {
         return KMSTATUS_NOT_IMPLEMENTED;
     }
+#ifdef OWNER_PICTURES
+    NOTE_MAIN(SLOT_MARK(FLIP, slot), pictures[slot], go_on);
+#endif
     vblank_awaited = !go_on;
     STATS.ta_start = TCNT0;
     DEVICE.ta_slot = slot;
@@ -445,7 +639,7 @@ void kmResetPointer(void)
     if (owned()) {
         open_bank(DEVICE.write_slot & 1);
     }
-    kmiFlipVertexBuffer(vertex_bank);
+    kmiFlipVertexBuffer(owner_vertex_bank);
 }
 
 KMSTATUS kmRenderDirect(void)
@@ -475,6 +669,16 @@ static void show_rendered(void)
             DEVICE.slot_state[i] != SLOT_OVERFLOW) {
             continue;
         }
+#ifdef OWNER_PICTURES
+        /* A timeout can offer a slot without an end. A stale end can
+         * offer it again. Each end counts for one selection at most. */
+        selected = pictures[i];
+        NOTE_IRQ(SLOT_MARK(SELECTED, i), selected,
+                 DEVICE.slot_state[i] == SLOT_OVERFLOW ? OVERFLOW
+                 : selected && finished[i] == selected ? COMPLETE
+                                                       : UNFINISHED);
+        finished[i] = 0;
+#endif
         DEVICE.slot_state[i] = SLOT_SHOWN;
         if (FLICKER_FREE) {
             FB_READ_START1 = DEVICE.fb_start[0] + DEVICE.field_offset[0];
@@ -492,6 +696,13 @@ static void show_rendered(void)
         }
         return;
     }
+#ifdef OWNER_PICTURES
+    note_hold(sixty ? FAST : 0);
+    if (sixty && !paused &&
+        (owner_pictures.control & (RESTART | STOP_ON_HOLD)) == STOP_ON_HOLD) {
+        freeze_pictures();
+    }
+#endif
 }
 
 /* render slot i over the background plane of tag and depth */
@@ -532,6 +743,10 @@ static void render_slot(int i, KMDWORD tag, KMDWORD depth)
     DEVICE.render_slot = i;
     render_started = 1;
     START_RENDER = 0xffffffff;
+#ifdef OWNER_PICTURES
+    finished[i] = 0;
+    NOTE_IRQ(SLOT_MARK(STARTED, i), pictures[i], field);
+#endif
 }
 
 /* render the first slot the tile accelerator finished, over the device's
@@ -581,6 +796,9 @@ static int count_down(void)
 {
     if ((DEVICE.display_mode & KM_DSPMODE_INTERLACE) == KM_DSPMODE_INTERLACE &&
         field == 1) {
+#ifdef OWNER_PICTURES
+        NOTE_IRQ(SKIPPED, selected, 1);
+#endif
         return 1;
     }
     DEVICE.vsync_remaining--;
@@ -592,6 +810,9 @@ static int count_down(void)
         slot_busy = 0;
         return 0;
     }
+#ifdef OWNER_PICTURES
+    NOTE_IRQ(SKIPPED, selected, 0);
+#endif
     return 1;
 }
 
@@ -613,13 +834,21 @@ static void time_out_transfer(int slot)
  * render_timeout 0, the first check stops a render instead. a render past
  * render_timeout checks is stopped, with the SDRAM interface reset and both
  * region arrays rebuilt */
-static int time_out_slots(void)
+static int time_out_slots(int ending)
 {
     int busy = 0;
     int i;
 
     for (i = 0; i < SLOTS; i++) {
         if (DEVICE.slot_state[i] < 0 || (DEVICE.slot_state[i] & 1)) {
+            continue;
+        }
+        /* At 60 fps this blank can start the next render. Keep the
+         * old slot busy until the handler takes its pending end, or
+         * the new render would take that end as its own. */
+        if (i == ending && DEVICE.slot_state[i] == SLOT_RENDERING) {
+            slot_busy = 1;
+            busy = 1;
             continue;
         }
         if (DEVICE.render_timeout == 0) {
@@ -661,7 +890,15 @@ static int time_out_slots(void)
             time_out_transfer(i);
         }
     }
+#ifdef OWNER_PICTURES
+    busy |= DEVICE.render_busy != 0;
+    if (!sixty && busy) {
+        note_hold(BLOCKED);
+    }
+    return busy;
+#else
     return busy | (DEVICE.render_busy != 0);
+#endif
 }
 
 /* TRUE where a slot the tile accelerator finished waits for its render */
@@ -684,10 +921,8 @@ static int slot_waits(void)
  * handler shows it as rendered. it is past the tile accelerator once its
  * lists have ended there, or at a vblank after the overflow, where Kamui's
  * frame lets such a flip go on. open_bank discards the old lists before
- * installing the next bank. neither frame tests nor stops the slot's
- * transfer at that vblank, so nothing there shows that the slot's buffered
- * lists have all arrived before the flip opens the next bank. a vblank in
- * the overflow's own interrupt doesn't let the flip go on. Kamui's handler
+ * installing the next bank. a vblank in the overflow's own interrupt
+ * doesn't let the flip go on. Kamui's handler
  * takes that vblank while the slot is still in the tile accelerator. vblank
  * is TRUE in an interrupt that brought a vblank after the slot overflowed in
  * an earlier one */
@@ -714,7 +949,7 @@ static void release_flip(int vblank)
  * can reopen the slot's bank before its render ends. the vblank that ends the
  * 60 fps frame lets a pending flip go on by release_flip. Kamui's frame would
  * hold that flip while a slot renders */
-static void vblank_in(void)
+static void vblank_in(KMDWORD status)
 {
     INT_STATUS = INT_VBLANK_IN;
     DEVICE.callback_pending |= RUN(VSYNC_CALLBACK);
@@ -729,7 +964,8 @@ static void vblank_in(void)
         if (count_down() == 0) {
             /* time_out_slots runs for its timeouts and slot_busy. at 60 fps
              * a slot under way holds nothing */
-            time_out_slots();
+            time_out_slots((status & INT_RENDER_END_TSP) ? DEVICE.render_slot
+                                                         : -1);
             show_rendered();
             start_oldest();
             vblank_awaited = 0;
@@ -740,7 +976,8 @@ static void vblank_in(void)
         }
         return;
     }
-    if (count_down() == 0 && time_out_slots() == 0) {
+    /* At 30 fps keep Kamui's timeout and dispatch order. */
+    if (count_down() == 0 && time_out_slots(-1) == 0) {
         show_rendered();
         start_render();
         DEVICE.flip_pending = 0;
@@ -764,6 +1001,10 @@ static void ta_finished(void)
         !(sixty && DEVICE.slot_state[DEVICE.ta_slot] > SLOT_TA_DONE)) {
         DEVICE.callback_pending |= RUN(END_VERTEX_CALLBACK);
         DEVICE.slot_state[DEVICE.ta_slot] = SLOT_TA_DONE;
+#ifdef OWNER_PICTURES
+        NOTE_IRQ(SLOT_MARK(LISTS_DONE, DEVICE.ta_slot),
+                 pictures[DEVICE.ta_slot], DEVICE.lists_done);
+#endif
         end = (DEVICE.capabilities & KMI_CAP_ISP_CURRENT)
                   ? TA_ISP_CURRENT
                   : DEVICE.ta_bank[bank].isp_limit;
@@ -826,20 +1067,46 @@ static KMINT32 handle_interrupt(void)
     int overflowed = DEVICE.slot_state[DEVICE.write_slot] == SLOT_OVERFLOW;
     KMDWORD list;
     int i;
+    /* A blank can retire this slot and start a different one. Only the
+     * foreground can submit another picture to the same slot. Drain the
+     * old end before the blank can kick off a fresh render. */
+    KMDWORD slot = DEVICE.render_slot;
+    int ending = (status & INT_RENDER_END_TSP) && slot < SLOTS &&
+                 DEVICE.slot_state[slot] == SLOT_RENDERING;
 
+    /* Keep Kamui's register order at 30 fps for a normal completion.
+     * A stale end or a timeout can let the blank reuse the renderer. */
+    int drain =
+        (status & INT_RENDER_END_TSP) && vblank &&
+        (!ending || STATS.render_wait >= (KMDWORD)DEVICE.render_timeout);
+
+    if (drain) {
+        INT_STATUS = INT_RENDER_END;
+    }
     if (vblank) {
-        vblank_in();
+#ifdef OWNER_PICTURES
+        blank_status = status;
+        NOTE_IRQ(BLANK, selected, status);
+#endif
+        vblank_in(status);
     }
     if (status & INT_HBLANK_IN) {
         INT_STATUS = INT_HBLANK_IN;
         DEVICE.callback_pending |= RUN(HSYNC_CALLBACK);
     }
-    if (status & INT_RENDER_END_TSP) {
+    if ((status & INT_RENDER_END_TSP) && !drain) {
         INT_STATUS = INT_RENDER_END;
+    }
+    if (ending && slot == (KMDWORD)DEVICE.render_slot &&
+        DEVICE.slot_state[slot] == SLOT_RENDERING) {
         DEVICE.render_busy = 0;
         STATS.render_wait = 0;
         STATS.render_time = STATS.render_start - TCNT0;
-        DEVICE.slot_state[DEVICE.render_slot] = SLOT_RENDERED;
+#ifdef OWNER_PICTURES
+        finished[slot] = pictures[slot];
+        NOTE_IRQ(SLOT_MARK(FINISHED, slot), pictures[slot], STATS.render_time);
+#endif
+        DEVICE.slot_state[slot] = SLOT_RENDERED;
         DEVICE.callback_pending |= RUN(END_RENDER_CALLBACK);
     }
     if (status & INT_DMA2_END) {
@@ -865,9 +1132,13 @@ static KMINT32 handle_interrupt(void)
         bank_overflow = 1;
         INT_STATUS_ERROR = INT_ISP_OVERFLOW;
         STATS.isp_overflows++;
-        /* at 60 fps the next picture's direct list can overflow after
-         * ta_slot is past the tile accelerator */
-        if (!sixty || DEVICE.slot_state[DEVICE.ta_slot] == SLOT_IN_TA) {
+        /* the next picture's direct list can overflow after ta_slot is past
+         * the tile accelerator, and that picture's flip marks its own slot.
+         * at 60 fps ta_slot is marked only in the tile accelerator. at 30 it
+         * is marked as Kamui's handler marks it, unless it renders, so that
+         * it holds its bank to its render's end where 60 fps starts first */
+        if (DEVICE.slot_state[DEVICE.ta_slot] == SLOT_IN_TA ||
+            (!sixty && DEVICE.slot_state[DEVICE.ta_slot] != SLOT_RENDERING)) {
             DEVICE.slot_state[DEVICE.ta_slot] = SLOT_OVERFLOW;
         }
         if (DEVICE.opb_downward == 1) {

@@ -4,7 +4,7 @@
 #
 # PADS, SHOTS and POKES are HOST_PADS, HOST_SHOT and HOST_POKE, counted in
 # rendered frames (HOST_CLOCK=frames). A poke's symbol is 1ST_READ.BIN's; for
-# Flycast this script puts its console address from config/1st_read/
+# Flycast this script puts its console address from config/jp/1st_read/
 # symbols.txt in its place. Flycast captures WINDOW frames either side of
 # each shot (default 6), and compare.py keeps the closest. Results go to
 # build/pc/compare/NAME/: fN.png for each shot (Flycast, the port, their
@@ -39,8 +39,8 @@ for poke in $(echo "$pokes" | tr ',' ' '); do
     sym=${rest%%:*} tail=${rest#*:}
     off=0
     case $sym in *+*) off=${sym#*+} sym=${sym%%+*} ;; esac
-    addr=$(awk -v s="$sym" '$2 == s { print $1; exit }' config/1st_read/symbols.txt)
-    [ -n "$addr" ] || { echo "compare.sh: no symbol $sym in config/1st_read/symbols.txt" >&2; exit 1; }
+    addr=$(awk -v s="$sym" '$2 == s { print $1; exit }' config/jp/1st_read/symbols.txt)
+    [ -n "$addr" ] || { echo "compare.sh: no symbol $sym in config/jp/1st_read/symbols.txt" >&2; exit 1; }
     flypokes="$flypokes${flypokes:+,}$at:$(printf '0x%08x' $((addr + off))):$tail"
 done
 printf 'pads=%s\npokes=%s\nshots=%s\nwindow=%s\nquit=%s\n' "$pads" "$flypokes" "$shots" "$window" "$quit" \
