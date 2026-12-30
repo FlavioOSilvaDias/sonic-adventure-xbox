@@ -22,10 +22,10 @@ include config/pc.mk
 $(call check_host,$(PC_CC))
 
 # build/pc/compilers.mk gives each PC object the SHC flags
-# config/compilers.mk gives its GCC object, which the float pass reads, as
+# compilers.mk, of the build's region, gives its GCC object, which the float pass reads, as
 # tools/pcflags.py writes them. make remakes it before it reads it
 PC_COMPILERS := build/pc/compilers.mk
-$(PC_COMPILERS): config/compilers.mk tools/pcflags.py
+$(PC_COMPILERS): $(COMPILERS_MK) tools/pcflags.py
 	$(Q)mkdir -p $(@D) && python3 tools/pcflags.py $< $@.tmp && mv $@.tmp $@
 include $(PC_COMPILERS)
 
@@ -51,14 +51,20 @@ PC_INLINE_OBJ := $(patsubst %.c,build/pc/%.o,$(filter-out $(DONOR_C),$(INLINE_C)
 # the port leaves out: the SH-4's crash report, whose handlers the port's
 # exceptions take the place of, and the frame owner, which drives the
 # PowerVR's registers in Kamui's place, where the port's Kamui
-# (xbox/port/kamui.c) hands the lists to its renderer
+# (xbox/port/kamui.c) hands the lists to its renderer. PC_DC_ZAM is the C
+# that runs the SH-4 by SH4ZAM, which the port takes none of: Ninja's
+# matrix and vector calls, whose original bodies the port has as C
+# (xbox/sdk/ninja/) or translates (config/pc.mk's PC_SH2C), the kernels
+# DREAMCAST's guards alone call, and SH4ZAM's splash
 ifeq ($(origin DC_REPLACED),undefined)
 include config/dreamcast.mk
 endif
-PC_DC_LEFT := engine/dc/crash.c engine/dc/owner.c
+PC_DC_ZAM := engine/dc/ninja/% engine/dc/turn.c engine/dc/xmtrx.c engine/dc/unfused.c engine/dc/sh4zam_splash.c
+PC_DC_LEFT := engine/dc/crash.c engine/dc/owner.c $(PC_DC_ZAM)
 pc_dc_from = $(word 1,$(subst :, ,$1))
 pc_dc_to = $(word 2,$(subst :, ,$1))
-PC_DC_PAIRS := $(foreach r,$(DC_REPLACED),$(patsubst %.c,build/pc/%.o,$(patsubst %.src,%.c,$(call \
+PC_DC_REPLACED := $(foreach r,$(DC_REPLACED),$(if $(filter $(PC_DC_LEFT),$(call pc_dc_to,$r)),,$r))
+PC_DC_PAIRS := $(foreach r,$(PC_DC_REPLACED),$(patsubst %.c,build/pc/%.o,$(patsubst %.src,%.c,$(call \
 	pc_dc_from,$r))):$(call pc_dc_to,$r)) $(foreach a,$(filter-out $(PC_DC_LEFT),$(foreach a,$(DC_ADDED),$(call \
 	pc_dc_to,$a))),build/pc/$(a:.c=.o):$a)
 PC_DC_OBJ := $(foreach p,$(PC_DC_PAIRS),$(call pc_dc_from,$p))
@@ -131,23 +137,23 @@ pc_compile_i = $(if $(filter r26 r32,$2),LC_ALL=C $(PC_CC) $(call pc_flags,$1) -
 	-Wno-unused-command-line-argument -fno-color-diagnostics -c -o $@ $(@:.o=.ll),LC_ALL=C $(PC_CC) \
 	$(call pc_flags,$1) -fno-color-diagnostics -fno-caret-diagnostics -c -o $@ $(@:.o=.i))
 
-$(PC_OBJ): Makefile config/compilers.mk pc.mk config/pc.mk
+$(PC_OBJ): Makefile $(COMPILERS_MK) pc.mk config/pc.mk
 $(PC_C_OBJ) $(PC_INLINE_OBJ) $(PC_CONTENT_OBJ): tools/floats.py $(wildcard tools/float_*.py) tools/csource.py \
 	tools/tool.py tools/layout.py tools/pcfmac.py
 $(PC_OBJ): build/headers.txt
 -include $(PC_OBJ:.o=.d)
 
-$(call pc_of,$(R32_GAME_OBJ)): build/pc/%.o: %.c
+$(call pc_of,$(GAME_OBJ)): build/pc/%.o: %.c
 	@$(call status,clang,$<)
 	$(Q)$(call pc,$(GAME_INC),$(GAME),r32)
 
-$(call pc_of,$(R10_SDK_OBJ)): build/pc/%.o: %.c
+$(call pc_of,$(SDK_OBJ)): build/pc/%.o: %.c
 	@$(call status,clang,$<)
 	$(Q)$(call pc,$(SDK_INC),$(SDK),r10)
 
-$(call pc_of,$(R32_RUNTIME_OBJ)): build/pc/%.o: %.c
+$(call pc_of,$(RUNTIME_OBJ)): build/pc/%.o: %.c
 	@$(call status,clang,$<)
-	$(Q)$(call pc,$(R32_SDK_INC),$(RUNTIME),r32)
+	$(Q)$(call pc,$(RUNTIME_INC),$(RUNTIME),r32)
 
 $(call pc_of,$(PATCHED_OBJ)): build/pc/%.o: %.c
 	@$(call status,clang,$<)
@@ -157,9 +163,9 @@ $(call pc_of,$(R26_SDK_OBJ)): build/pc/%.o: %.c
 	@$(call status,clang,$<)
 	$(Q)$(call pc,$(R26_SDK_INC),$(SDK),r26)
 
-$(call pc_of,$(R32_SDK_OBJ)): build/pc/%.o: %.c
+$(call pc_of,$(GD_OBJ)): build/pc/%.o: %.c
 	@$(call status,clang,$<)
-	$(Q)$(call pc,$(R32_SDK_INC),$(SDK),r32)
+	$(Q)$(call pc,$(GD_INC),$(SDK),r32)
 
 # the C of make dc's composition takes no SHC flags or float pass, as under
 # make dc, each object from its own C

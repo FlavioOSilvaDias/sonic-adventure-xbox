@@ -370,7 +370,7 @@ enum weld_kind {
 /* an entry in a character's table of actions */
 struct player_action {
     NJS_ACTION *action;
-    Uint8 nodes; /* in its model */
+    Uint8 nodes; /* motion track count, not the last index */
     Sint8 mode; /* how it plays, for its anim state */
     Uint16 next; /* the action after it, for those that end */
     Float blend; /* how much of the way it blends in a step: 1 at once */
@@ -548,11 +548,19 @@ Bool player_touches_shakable(struct task_work *work, struct task_motion *motion,
  * of the player's action */
 void player_shake_touched(struct task_work *work, struct task_motion *motion,
                           struct player *record);
+#if REGION <= REGION_JAPAN
 /* turn the player toward the task it touches. while the task's middle is
  * beyond the reach its carry kind gives, also move the player toward it by
  * the hit normal */
 void player_approach_touched(struct task_work *work,
                              struct task_motion *motion);
+#else
+/* turn the player toward the task it touches. while the task's middle is
+ * beyond the reach its carry kind gives, also move the player toward it by
+ * the hit normal. TRUE when the player touches a task of a carry kind */
+Bool player_approach_touched(struct task_work *work,
+                             struct task_motion *motion);
+#endif
 /* TRUE while the player's up, turned by its angles and then by the current
  * matrix, points up, else FALSE */
 Bool player_upright(struct task_work *work);
@@ -972,7 +980,12 @@ void player_set_mode(Uint8 player, Uint8 mode);
  * and at a point of it, in PLAYER_MODE_HANG, or in PLAYER_MODE_LEDGE turned
  * to ang. the player keeps path while it's on it, and point must index it.
  * only player_join_path leaves an empty slot alone */
+#ifdef NONMATCHING
+/* A trigger holds the player only once the request has been made. */
+Bool player_join_path(Uint8 player, struct path *path);
+#else
 void player_join_path(Uint8 player, struct path *path);
+#endif
 void player_hang_path(Uint8 player, struct path *path, int point);
 void player_ledge_path(Uint8 player, struct path *path, int point,
                        struct angles *ang);
@@ -1036,5 +1049,19 @@ Bool player_set_history(Uint8 player, int steps, NJS_POINT3 *pos,
 /* read the player's history into pos and ang, the same way */
 Bool player_get_history(Uint8 player, int steps, NJS_POINT3 *pos,
                         struct angles *ang);
+
+#ifdef NONMATCHING
+/* bumped whenever any player equipment or mouth swap actually changes an
+ * NJS_OBJECT child/sibling link, so player_update_welds can skip re-walking
+ * absent (0xff) weld rows while the rig topology is unchanged */
+extern Uint32 player_weld_topology_rev;
+static inline void player_rig_set_link(NJS_OBJECT **slot, NJS_OBJECT *target)
+{
+    if (*slot != target) {
+        *slot = target;
+        player_weld_topology_rev++;
+    }
+}
+#endif
 
 #endif

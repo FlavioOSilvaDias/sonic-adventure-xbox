@@ -137,7 +137,9 @@ def main():
             data = files[name] if isinstance(files[name], bytes) else open(files[name], "rb").read()
             build = zlib.crc32(data, zlib.crc32(name.encode(), build))
         write(os.path.join(out, "modules.pak"), files, build)
-    disc = {name: path for (name, path) in tree("build/disc", "SONICADV") if name not in images}
+    # the game's folder: SONICADV on Japan's and the US disc, SONICAD on Europe's
+    folder = "SONICADV" if os.path.isdir("build/disc/SONICADV") else "SONICAD"
+    disc = {name: path for (name, path) in tree("build/disc", folder) if name not in images}
     if "disc" in which:
         stubs = dict(tree("build/xbox/stubs")) if os.environ.get("PACK_STUBS", "1") != "0" else {}
         files = {name: stubs.get(name, path) for (name, path) in disc.items()

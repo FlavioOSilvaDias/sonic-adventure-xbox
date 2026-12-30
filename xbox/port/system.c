@@ -386,6 +386,20 @@ SYE_CBL_CABLE syCblCheckCable(void)
     return SYE_CBL_CABLE_VGA;
 }
 
+#if REGION > REGION_JAPAN
+/* so the US and European games boot as on a VGA cable, at 60 frames a
+ * second, whatever the console's broadcast standard: none runs at PAL's 50 */
+SYE_CBL_BROADCAST syCblCheckBroadcast(void)
+{
+    return SYE_CBL_BROADCAST_NTSC;
+}
+
+SYE_CBL syCblCheck(void)
+{
+    return SYE_CBL_VGA;
+}
+#endif
+
 void syHwInit(void)
 {
     port_interrupt_init();
@@ -460,6 +474,23 @@ Sint32 syCfgGetSoundMode(Sint32 *mode)
     *mode = sound_mode;
     return 0;
 }
+
+#if REGION > REGION_JAPAN
+/* the console's language, a SYD_CFG_ one, which the US and European games
+ * take their text's and voices' from at boot. the host sets it before the
+ * game runs (HOST_LANGUAGE, or the dashboard's on the Xbox). Japan's game
+ * asks for none */
+volatile int port_language = SYD_CFG_ENGLISH;
+
+Sint32 syCfgGetLanguage(Sint32 *language)
+{
+    if (language == NULL) {
+        return SYD_CFG_NG;
+    }
+    *language = port_language;
+    return SYD_CFG_OK;
+}
+#endif
 
 /* x86 keeps its caches coherent */
 void syCachePurgeAll(void)

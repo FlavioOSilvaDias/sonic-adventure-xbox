@@ -14,6 +14,10 @@
 #include "object/placement.h"
 #include "player/player.h"
 #include "stg02/dandelion.h"
+#ifdef NONMATCHING
+#include "system/frame.h"
+#include "system/port.h"
+#endif
 #include "system/task.h"
 #include "system/texture.h"
 #include "system/util.h"
@@ -263,6 +267,9 @@ static void windy_dandelion_seed_step(struct task *task)
         SEED(work)->flown = 0;
         work->mode = SEED_HELD;
         WINDBORNE(work) = wind_get_force(&work->pos, NULL);
+#if REGION > REGION_JAPAN
+        task->draw = windy_dandelion_seed_draw;
+#endif
         break;
     case SEED_HELD:
         windy_dandelion_seed_draw(task);
@@ -352,6 +359,13 @@ static void windy_dandelion_drift_step(struct task *task)
     int player;
     struct task_motion *motion;
 
+#if REGION > REGION_JAPAN
+    /* @hack redundant: a discarded read of rand, which SHC 5.1 counts when it
+     * deals registers: FR14 and FR13 then hold the image's values (FMOV
+     * FR14,FR0 at 0x0c906218); without it, they trade and 7 of 318 words
+     * differ */
+    (void)rand;
+#endif
     if (placement_try_leave(task)) {
         return;
     }
@@ -366,6 +380,9 @@ static void windy_dandelion_drift_step(struct task *task)
             work->scl.z = CALM_SPEED + (rand() * (CALM_SPEED * RAND_SCALE));
         }
         windy_dandelion_seed_draw(task);
+#if REGION > REGION_JAPAN
+        task->draw = windy_dandelion_seed_draw;
+#endif
         work->mode = DRIFT_FLYING;
         SEED(work)->flown = 0;
         break;
@@ -410,6 +427,42 @@ static void windy_dandelion_drift_step(struct task *task)
     }
 }
 
+#ifdef NONMATCHING
+/* a stage's .bss is not in its file, and nothing clears it when the stage
+ * loads. so the reach starts in .data, below zero until the first test
+ * works it out */
+static Float popo_reach = -1.0F;
+
+/* faster: whether a picture takes the step's draws and the popo lies in
+ * view. its reach is the farthest of its stem's and its heads' */
+static Bool popo_seen(struct task_work *work)
+{
+    if (!FRAME_DRAWS()) {
+        return FALSE;
+    }
+    if (popo_reach < 0.0F) {
+        NJS_OBJECT stem;
+        Float head;
+
+        stem.pos[0] = stem.pos[1] = stem.pos[2] = 0.0F;
+        stem.model = &windy_popo_stem_model;
+        stem.child = stem.sibling = NULL;
+        popo_reach = draw_reach(&stem);
+        head = draw_reach(&windy_popo_head_object);
+        if (head > popo_reach) {
+            popo_reach = head;
+        }
+        head = draw_reach(&windy_popo_head_2_object);
+        if (head > popo_reach) {
+            popo_reach = head;
+        }
+        popo_reach += 4.0F;
+    }
+    return draw_in_view_any_step(work->pos.x, work->pos.y, work->pos.z,
+                                 popo_reach);
+}
+
+#endif
 void windy_popo_step(struct task *task)
 {
     struct task_work *work = task->work;
@@ -424,7 +477,13 @@ void windy_popo_step(struct task *task)
         work->mode = FLOWER_RUN;
         break;
     case FLOWER_RUN:
+#ifdef NONMATCHING
+        if (popo_seen(work)) {
+            windy_popo_draw(task);
+        }
+#else
         windy_popo_draw(task);
+#endif
         break;
     case FLOWER_END:
         break;

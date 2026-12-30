@@ -76,7 +76,7 @@
  *
  * OUT_OF_LINE keeps a function out of line under its own name, where GCC
  * would inline it or clone it under another. ld.py places each function
- * config/1st_read/kernel.txt names by its name, so each static one here
+ * config/jp/1st_read/kernel.txt names by its name, so each static one here
  * takes OUT_OF_LINE. so does each clipped_ function, so that the near clip
  * stays out of the kernel */
 #include <kamui.h>
@@ -523,12 +523,21 @@ static inline Bool past_edge(struct edge edge, Float across, Float z,
 /* whether model's sphere of LAND_REACH times r lies wholly past one edge of
  * the screen. past an edge, nothing the draw sends reaches a pixel. a point
  * there at z > 0 projects past the edge. a clipped triangle keeps only its
- * part at z >= 1, which lies there too */
-OUT_OF_LINE Bool model_off_screen(const NJS_MODEL *model)
+ * part at z >= 1, which lies there too. sphere takes that sphere, for
+ * any_past_near */
+struct land_sphere {
+    draw_vec3 center;
+    Float reach;
+};
+
+OUT_OF_LINE Bool model_off_screen(const NJS_MODEL *model,
+                                  struct land_sphere *sphere)
 {
     draw_vec3 center = view_point(&model->center);
     Float reach = LAND_REACH * model->r * xmtrx_stretch();
 
+    sphere->center = center;
+    sphere->reach = reach;
     return past_edge(view.left, center.x, center.z, reach) ||
            past_edge(view.right, center.x, center.z, reach) ||
            past_edge(view.top, center.y, center.z, reach) ||
@@ -702,12 +711,21 @@ OUT_OF_LINE int project_points(const NJS_MODEL *model, struct point *points)
 }
 
 /* whether any of model's points lies farther than view.near, by the z
- * project_points gives it */
-OUT_OF_LINE Bool any_past_near(const NJS_MODEL *model)
+ * project_points gives it. a land model's points all lie in its sphere, so
+ * one wholly nearer or wholly farther answers without reading them, as
+ * engine/dc/sa1/model.c's does */
+OUT_OF_LINE Bool any_past_near(const NJS_MODEL *model,
+                               const struct land_sphere *sphere)
 {
     const NJS_POINT3 *from = model->points;
     const NJS_POINT3 *end = from + model->nbPoint;
 
+    if (sphere->center.z + sphere->reach <= view.near) {
+        return FALSE;
+    }
+    if (sphere->center.z - sphere->reach > view.near) {
+        return from != end;
+    }
     while (from != end) {
         if (view_next(&from).z > view.near) {
             return TRUE;
@@ -3263,10 +3281,11 @@ static void live_nested(NJS_MODEL *model)
  * leaves them as model.src's does */
 static void live_land(NJS_MODEL *model)
 {
+    struct land_sphere sphere;
     int near_points;
 
-    if (model_off_screen(model)) {
-        if (any_past_near(model)) {
+    if (model_off_screen(model, &sphere)) {
+        if (any_past_near(model, &sphere)) {
             set_meshes_header(model);
         }
         return;

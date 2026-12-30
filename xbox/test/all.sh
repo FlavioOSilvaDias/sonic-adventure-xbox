@@ -90,7 +90,9 @@ SH_FLOATS="--shc r10 -double=float" run ninja12 "$d/sdk/ninja/njCreateLight.c $b
 # njLtSrcs.c's calculators: make dc's split C on the SH-4, make pc's, its
 # bodies translated by tools/sh2c.py and its text through the float pass,
 # on x86, with the port's njSqrt, which they call
-SH_FLOATS="--shc r10 -double=float" run lights "$d/sdk/ninja/njLtSrcs.c $d/sdk/ninja/njLtMath.o" \
+# njLtMath.c is compiled here for the SH-4 too: make dc's object of it is
+# built with -ffast-math, whose sums aren't the shipped code's
+SH_FLOATS="--shc r10 -double=float" run lights "$d/sdk/ninja/njLtSrcs.c sdk/ninja/njLtMath.c" \
     "build/pc/sdk/ninja/njLtSrcs.i build/pc/sdk/ninja/njLtMath.i $x/njSqrt.c"
 # the camera functions, whose bodies tools/sh2c.py translates, by make pc's
 # text, with the rotations and the rest they call

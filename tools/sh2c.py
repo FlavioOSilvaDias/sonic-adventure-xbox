@@ -51,6 +51,8 @@ import re
 import struct
 import sys
 
+from regions import viewed
+
 PRAGMA = re.compile(r'^#pragma inline_asm\((\w+)')
 LABEL = re.compile(r'^(\??\w+):\s*(.*)$')
 INSTRUCTION = re.compile(r'^\s+([A-Z][A-Z0-9./]*)\s*(.*?)\s*(?:;.*)?$')
@@ -132,7 +134,8 @@ class Body:
 
 def bodies(path):
     """the source's inline bodies"""
-    text = open(path, encoding='utf-8').read().splitlines()
+    # as the build's region compiles it: a source may hold a body a region
+    text = viewed(path).splitlines()
     found = []
     for i, line in enumerate(text):
         match = PRAGMA.match(line)

@@ -14,6 +14,10 @@
 #include "object/bridge.h"
 #include "object/placement.h"
 #include "player/player.h"
+#ifdef NONMATCHING
+#include "system/frame.h"
+#include "system/port.h"
+#endif
 #include "system/task.h"
 #include "system/util.h"
 
@@ -74,9 +78,18 @@ static const NJS_VECTOR plank_dust_speed = {-2.0F, 0.0F, -0.5F};
 static const NJS_POINT3 plank_origin = {0.0F, 0.0F, 0.0F};
 static const NJS_VECTOR collapse_dust_speed = {-2.0F, 0.0F, -0.5F};
 
+#if REGION <= REGION_JAPAN
 /* the params bridge_init gives parts without any */
 static struct bridge_params bridge_default_params = {
     {170.0F, 2.5F, -0.12F, 16.0F, 11.5F, 0.04F, 0.0065F}, 17.5F, {-1.3F, 0.0F}};
+#else
+/* the params bridge_init gives parts without any: the first nine of struct
+ * bridge_params' ten, as the stages' own copies hold them. in US 1.005
+ * loader.c's data follows the ninth */
+static Float bridge_default_params[9] = {
+    170.0F, 2.5F, -0.12F, 16.0F, 11.5F, 0.04F, 0.0065F, 17.5F, -1.3F,
+};
+#endif
 
 void bridge_edit_draw(struct task_work *work)
 {
@@ -95,11 +108,37 @@ void bridge_init(struct task *task)
     task->draw = bridge_draw;
 }
 
+#ifdef NONMATCHING
+/* faster: draw the bridge only where a picture takes the step's draws and
+ * the sphere about its position that holds its planks, posts and ropes lies
+ * in view. 80 extra for the swing and Ice Cap's long bridge */
+static Bool bridge_seen(struct task_work *work)
+{
+    NJS_MODEL *model = VARS(work)->object->model;
+    NJS_VECTOR center;
+
+    if (!FRAME_DRAWS()) {
+        return FALSE;
+    }
+    center.x = model->center.x;
+    center.y = model->center.y;
+    center.z = model->center.z;
+    return draw_in_view_any_step(work->pos.x, work->pos.y, work->pos.z,
+                                 njScalor(&center) + model->r + 80.0F);
+}
+
+#endif
 void bridge_step_whole(struct task *task)
 {
     struct task_work *work = task->work;
 
+#ifdef NONMATCHING
+    if (bridge_seen(work)) {
+        bridge_draw_whole(work);
+    }
+#else
     bridge_draw_whole(work);
+#endif
     bridge_weigh_player(work);
     bridge_swing(work);
     bridge_move_points(work);
@@ -140,6 +179,7 @@ void bridge_step_broken(struct task *task)
     return;
 }
 
+#if REGION <= REGION_JAPAN
 void bridge_plank_step(struct task *task)
 {
     NJS_VECTOR speed;
@@ -178,7 +218,55 @@ void bridge_plank_step(struct task *task)
         break;
     }
 }
+#else
+void bridge_plank_draw(struct task *task)
+{
+    struct task_work *work = task->work;
+    Float scale = work->scl.x;
 
+    njSetTexture(PLANK(work)->texlist);
+    njPushMatrix(NULL);
+    njTranslateV(NULL, &work->pos);
+    TURN(njRotateY, work->ang.y);
+    TURN(njRotateX, work->ang.x);
+    njScale(NULL, scale, scale, scale);
+    draw_model(PLANK(work)->model);
+    njPopMatrix(1);
+}
+
+void bridge_plank_step(struct task *task)
+{
+    NJS_VECTOR speed;
+    NJS_POINT3 pos;
+    struct task_work *work = task->work;
+    struct plank_motion *motion = (struct plank_motion *)task->motion;
+
+    bridge_plank_draw(task);
+    switch (work->submode) {
+    case PLANK_WAIT:
+        if (work->tick-- == 0) {
+            work->submode++;
+            speed = plank_dust_speed;
+            pos = work->pos;
+            pos.y += 5.0F;
+            pos.x -= 20.0F;
+            dust_create(&pos, &speed, 5.0F);
+        }
+        break;
+    case PLANK_FALL:
+        motion->speed.y -= 0.1F;
+        VECTOR_ADD(&work->pos, &motion->speed);
+        work->ang.x += motion->spin_x;
+        work->ang.y += motion->spin_y;
+        if (TASK_TIMER(work)++ > PLANK_FALL_LIMIT) {
+            task_kill(task);
+        }
+        break;
+    }
+}
+#endif
+
+#if REGION <= REGION_JAPAN
 void bridge_collapse(struct task_work *work)
 {
     /* NOLINTNEXTLINE(clang-diagnostic-unused-but-set-variable) */
@@ -267,6 +355,90 @@ void bridge_collapse(struct task_work *work)
     }
     njPopMatrix(1);
 }
+#else
+void bridge_collapse(struct task_work *work)
+{
+    /* NOLINTNEXTLINE(clang-diagnostic-unused-but-set-variable) */
+    Angle ang;
+    NJS_POINT3 *points;
+    Float scale;
+    NJS_POINT3 origin;
+    NJS_POINT3 pos;
+    NJS_VECTOR speed;
+    struct bridge_plank *planks;
+    NJS_POINT3 *foot;
+    struct task *child;
+    struct task_work *cwork;
+    struct plank_motion *motion;
+    int i;
+    int corner;
+    Float distance;
+    /* NOLINTNEXTLINE(clang-diagnostic-unused-but-set-variable) */
+    Float post;
+
+    planks = VARS(work)->planks;
+    points = VARS(work)->object->model->points;
+    scale = VARS(work)->parts->scale;
+    /* @hack redundant: ang, set and never read, which keeps work in R13
+     * (MOV R4,R13 at 0x8c09bb5a). without it, 33 of 360 words differ */
+    ang = work->ang.y;
+    njPushMatrix(&_unit_matrix_);
+    njTranslateV(NULL, &work->pos);
+    TURN(njRotateY, work->ang.y);
+    for (i = 1; i < COUNT(work) - 1; i++) {
+        /* @hack redundant: post, set and never read, which keeps 40 in R8
+         * and 44 in R9 and leaves post's address unused in R3 (US 0x8c09bb40
+         * on). without it, the function runs 32 bytes short and 291 of 360
+         * words differ */
+        post = planks[i].post;
+        corner = planks[i].corner[CORNER_FOOT_PLUS_Z];
+        foot = &points[corner];
+        /* @hack redundant: a read of the foot's x that nothing uses. its one
+         * more use deals COLLAPSE_SPREAD FR14 ahead of -1.5F in FR13, and
+         * -2.5F FR12 (US 0x8c09bb92 on); without it, 181 of 360 words
+         * differ */
+        (void)foot->x;
+        njPushMatrix(NULL);
+        njTranslate(NULL, foot->x, planks[i].height - 1.5F, 0.0F);
+        origin = plank_origin;
+        njCalcPoint(NULL, &origin, &pos);
+        child = task_create(TASK_WORK | TASK_MOTION, 5, bridge_plank_step);
+        if (child != NULL) {
+            cwork = child->work;
+            motion = (struct plank_motion *)child->motion;
+            cwork->pos = pos;
+            cwork->scl.x = scale;
+            cwork->ang.x = planks[i].tilt * ANGLE_PER_DEGREE;
+            cwork->ang.y = work->ang.y;
+            PLANK(cwork)->model = VARS(work)->parts->plank;
+            PLANK(cwork)->texlist = VARS(work)->parts->texlist;
+            if (i < COLLAPSE_MIDDLE) {
+                distance = COLLAPSE_MIDDLE - i;
+                cwork->tick = (int)(distance * distance * COLLAPSE_SPREAD) +
+                              COLLAPSE_WAIT;
+            } else {
+                distance = i - COLLAPSE_MIDDLE;
+                cwork->tick = (int)(distance * distance * COLLAPSE_SPREAD) +
+                              COLLAPSE_WAIT;
+            }
+            motion->speed.x = -3.8F - (rand() * (1.4F * RAND_SCALE));
+            motion->speed.y = RANDOM(-1.5F, 0.5F);
+            motion->speed.z = -1.0F - (rand() * (0.5F * RAND_SCALE));
+            motion->spin_x = RANDOM(-7.5F, 7.5F) * ANGLE_PER_DEGREE;
+            motion->spin_y = RANDOM(-2.5F, 2.5F) * ANGLE_PER_DEGREE;
+            child->draw = bridge_plank_draw;
+        }
+        if (i % 2) {
+            speed = collapse_dust_speed;
+            pos.y += 5.0F;
+            pos.x -= 20.0F;
+            dust_create(&pos, &speed, 4.5F);
+        }
+        njPopMatrix(1);
+    }
+    njPopMatrix(1);
+}
+#endif
 
 static void bridge_draw(struct task *task)
 {
@@ -275,6 +447,15 @@ static void bridge_draw(struct task *task)
     bridge_draw_whole(work);
 }
 
+#if REGION > REGION_JAPAN
+void bridge_broken_draw(struct task *task)
+{
+    struct task_work *work = task->work;
+
+    bridge_draw_broken(work);
+}
+
+#endif
 static void bridge_step(struct task *task)
 {
     struct task_work *work = task->work;
@@ -282,7 +463,13 @@ static void bridge_step(struct task *task)
     if (edit_mode) {
         bridge_edit_draw(work);
     } else {
+#ifdef NONMATCHING
+        if (bridge_seen(work)) {
+            bridge_draw_whole(work);
+        }
+#else
         bridge_draw_whole(work);
+#endif
         bridge_weigh_player(work);
         bridge_swing(work);
         bridge_move_points(work);
@@ -352,7 +539,11 @@ static void bridge_setup(struct task *task)
 
     COUNT(work) = parts->model->nbPoint / 4;
     if (parts->params == NULL) {
+#if REGION <= REGION_JAPAN
         parts->params = &bridge_default_params;
+#else
+        parts->params = (struct bridge_params *)bridge_default_params;
+#endif
     }
     work->ang.z = 0;
     /* the bridge never moves or turns as a whole, so its force is 0 */
@@ -432,6 +623,174 @@ static void bridge_draw_ropes(struct task_work *work, int index)
     njPopMatrix(1);
 }
 
+#ifdef NONMATCHING
+/* the most planks whose segments bridge_draw_whole tests one by one: Ice
+ * Cap's long bridge has 118. a segment past it is drawn untested */
+#define SEEN_MAX 128
+
+/* how far a model's points reach from its origin, unscaled */
+static Float model_reach(const NJS_MODEL *model)
+{
+    NJS_VECTOR center;
+
+    center.x = model->center.x;
+    center.y = model->center.y;
+    center.z = model->center.z;
+    return njScalor(&center) + model->r;
+}
+
+static Float distance_sq(const NJS_POINT3 *a, Float x, Float y, Float z)
+{
+    Float dx = a->x - x;
+    Float dy = a->y - y;
+    Float dz = a->z - z;
+
+    return (dx * dx) + (dy * dy) + (dz * dz);
+}
+
+/* whether segment index's parts may lie in view: plank index with its two
+ * posts, and the ropes from it to the next plank. the current matrix is the
+ * bridge's frame. each part reaches from its anchor, a corner of the two
+ * planks or plank index's middle, as far as its model's reach at its scale.
+ * so a sphere about the middle holds them all when its radius adds the
+ * farthest anchor's distance to the longest such reach */
+static Bool bridge_segment_seen(struct task_work *work, int index,
+                                Float plank_reach, Float post_reach,
+                                Float rope_reach)
+{
+    NJS_POINT3 *points = VARS(work)->object->model->points;
+    struct bridge_plank *plank = &VARS(work)->planks[index];
+    NJS_POINT3 *top_plus = &points[plank->corner[CORNER_TOP_PLUS_Z]];
+    NJS_POINT3 *top_minus = &points[plank->corner[CORNER_TOP_MINUS_Z]];
+    NJS_POINT3 *next_plus = &points[plank[1].corner[CORNER_TOP_PLUS_Z]];
+    NJS_POINT3 *next_minus = &points[plank[1].corner[CORNER_TOP_MINUS_Z]];
+    Float x = points[plank->corner[CORNER_FOOT_PLUS_Z]].x;
+    Float y = plank->height;
+    Float far = 0.0F;
+    Float span;
+    Float reach;
+    Float d;
+    int k;
+
+    for (k = 0; k < 4; k++) {
+        d = distance_sq(&points[plank->corner[k]], x, y, 0.0F);
+        far = d > far ? d : far;
+    }
+    d = distance_sq(next_plus, x, y, 0.0F);
+    far = d > far ? d : far;
+    d = distance_sq(next_minus, x, y, 0.0F);
+    far = d > far ? d : far;
+    span = distance_sq(next_plus, top_plus->x, top_plus->y, top_plus->z);
+    d = distance_sq(next_minus, top_minus->x, top_minus->y, top_minus->z);
+    span = njSqrt(d > span ? d : span);
+    reach = rope_reach * (span > 1.0F ? span : 1.0F);
+    d = _builtin_fabsf(plank->post);
+    d = post_reach * (d > 1.0F ? d : 1.0F);
+    reach = d > reach ? d : reach;
+    reach = plank_reach > reach ? plank_reach : reach;
+    return draw_in_view_any_step(x, y, 0.0F, njSqrt(far) + reach + 2.0F);
+}
+
+/* the rope from a to b, turned about z toward their span's x and y and
+ * stretched along x by its length, as bridge_draw_ropes draws it. its turn
+ * comes from the span's direction, not from atan2f's angle */
+static void bridge_draw_rope(NJS_MODEL *rope, const NJS_POINT3 *a,
+                             const NJS_POINT3 *b)
+{
+    NJS_VECTOR span;
+    Float length;
+#ifdef DREAMCAST
+    Float flat;
+    Float inv;
+#endif
+
+    span.x = b->x - a->x;
+    span.y = b->y - a->y;
+    span.z = b->z - a->z;
+    length = njScalor(&span);
+    njPushMatrix(NULL);
+    njTranslate(NULL, a->x, a->y, a->z);
+#ifdef DREAMCAST
+    flat = (span.x * span.x) + (span.y * span.y);
+    if (flat > 0.0F) {
+        inv = shz_inv_sqrtf_fsrra(flat);
+        shz_xmtrx_rotate_z_xy(span.x * inv, span.y * inv);
+    }
+#else
+    TURN(njRotateZ, (Angle)(atan2f(span.y, span.x) * ANGLE_PER_RADIAN));
+#endif
+    njScale(NULL, length, 1.0F, 1.0F);
+    draw_model_nested(rope);
+    njPopMatrix(1);
+}
+
+/* faster: test each segment's sphere once, skip the segments out of view,
+ * and draw the rest within one pair of njGetkmPointer and njSetkmPointer
+ * calls, as draw_tree does, in the order Sega's draws them: the planks with
+ * their posts, then the ropes */
+static void bridge_draw_whole(struct task_work *work)
+{
+    struct bridge_parts *parts = VARS(work)->parts;
+    NJS_POINT3 *points = VARS(work)->object->model->points;
+    struct bridge_plank *planks = VARS(work)->planks;
+    Float scale = parts->scale;
+    Float plank_reach = model_reach(parts->plank) * scale;
+    Float post_reach = model_reach(parts->post);
+    Float rope_reach = model_reach(parts->rope);
+    Uint8 seen[SEEN_MAX];
+    NJS_POINT3 *foot;
+    Float post;
+    int count = COUNT(work);
+    int i;
+
+    njSetTexture(parts->texlist);
+    njPushMatrix(NULL);
+    njTranslateV(NULL, &work->pos);
+    TURN(njRotateY, work->ang.y);
+    for (i = 0; i < count - 1 && i < SEEN_MAX; i++) {
+        seen[i] = (Uint8)bridge_segment_seen(work, i, plank_reach, post_reach,
+                                             rope_reach);
+    }
+    njGetkmPointer();
+    for (i = 1; i < count - 1; i++) {
+        if (i < SEEN_MAX && !seen[i]) {
+            continue;
+        }
+        post = planks[i].post;
+        foot = &points[planks[i].corner[CORNER_FOOT_PLUS_Z]];
+        njPushMatrix(NULL);
+        njTranslate(NULL, foot->x, planks[i].height - 1.5F, 0.0F);
+        TURN(njRotateX, (Angle)(planks[i].tilt * ANGLE_PER_DEGREE));
+        njScale(NULL, scale, scale, scale);
+        draw_model_nested(parts->plank);
+        njPopMatrix(1);
+        njPushMatrix(NULL);
+        njTranslate(NULL, foot->x, foot->y, foot->z);
+        njScale(NULL, 1.0F, post, -1.0F);
+        draw_model_nested(parts->post);
+        njPopMatrix(1);
+        foot = &points[planks[i].corner[CORNER_FOOT_MINUS_Z]];
+        njPushMatrix(NULL);
+        njTranslate(NULL, foot->x, foot->y, foot->z);
+        njScale(NULL, 1.0F, post, -1.0F);
+        draw_model_nested(parts->post);
+        njPopMatrix(1);
+    }
+    for (i = 0; i < count - 1; i++) {
+        if (i < SEEN_MAX && !seen[i]) {
+            continue;
+        }
+        bridge_draw_rope(parts->rope,
+                         &points[planks[i].corner[CORNER_TOP_PLUS_Z]],
+                         &points[planks[i + 1].corner[CORNER_TOP_PLUS_Z]]);
+        bridge_draw_rope(parts->rope,
+                         &points[planks[i].corner[CORNER_TOP_MINUS_Z]],
+                         &points[planks[i + 1].corner[CORNER_TOP_MINUS_Z]]);
+    }
+    njSetkmPointer();
+    njPopMatrix(1);
+}
+#else
 /* draw the planks, their posts and the ropes */
 static void bridge_draw_whole(struct task_work *work)
 {
@@ -478,6 +837,7 @@ static void bridge_draw_whole(struct task_work *work)
     }
     njPopMatrix(1);
 }
+#endif
 
 /* draw the posts and the ropes, once the planks have fallen */
 static void bridge_draw_broken(struct task_work *work)
@@ -556,6 +916,7 @@ static void bridge_player_pos(struct task_work *work, NJS_VECTOR *out)
 /* @hack type: the result as a Uint8, which bridge_weigh_player widens with
  * EXTU.B R0,R0 (0x8c0a2292). as a Bool or an int, it doesn't, and 35 of
  * bridge_weigh_player's 44 words differ */
+#if REGION <= REGION_JAPAN
 static Uint8 bridge_player_on(struct task_work *work, NJS_VECTOR *at)
 {
     /* @hack spelling: the box through a pointer to the whole array, which SHC
@@ -572,6 +933,25 @@ static Uint8 bridge_player_on(struct task_work *work, NJS_VECTOR *at)
     }
     return 0;
 }
+#else
+static Uint8 bridge_player_on(struct task_work *work, NJS_VECTOR *at)
+{
+    struct bridge_parts *parts = VARS(work)->parts;
+    /* @hack redundant: box, which nothing reads, makes SHC copy the box's
+     * address for the x test (MOV R4,R7 at 0x8c09c746); without it, 44 of
+     * 44 words differ */
+    struct bridge_range *box = parts->box;
+    struct task_work *player = player_work[0];
+
+    if (parts->box[0].min < at->x && at->x < parts->box[0].max &&
+        parts->box[1].min < at->y && at->y < parts->box[1].max &&
+        parts->box[2].min < at->z && at->z < parts->box[2].max &&
+        (player->flags & PLAYER_ON_LAND)) {
+        return 1;
+    }
+    return 0;
+}
+#endif
 
 /* while player 0 stands on the bridge, add its weight to the planks under
  * it. work->scl.x and scl.z keep where it stands. work->tick counts its
@@ -605,8 +985,10 @@ static void bridge_weigh_player(struct task_work *work)
 static void bridge_weigh(struct task_work *work, Float x, Float z)
 {
     struct bridge_plank *planks = VARS(work)->planks;
+#if REGION <= REGION_JAPAN
     struct bridge_plank *plank;
     struct bridge_plank *next;
+#endif
     Float place;
     Float twist;
     Float along;
@@ -622,12 +1004,19 @@ static void bridge_weigh(struct task_work *work, Float x, Float z)
     along = njFraction(place);
     weight = PLAYER_WEIGHT;
     if (index < COUNT(work) - 1) {
+#if REGION <= REGION_JAPAN
         plank = &planks[index];
         next = plank + 1;
         plank->force += (1.0F - along) * weight;
         next->force += along * weight;
         plank->torque -= (1.0F - along) * twist * weight;
         next->torque -= along * twist * weight;
+#else
+        planks[index].force += (1.0F - along) * weight;
+        planks[index + 1].force += along * weight;
+        planks[index].torque -= (1.0F - along) * twist * weight;
+        planks[index + 1].torque -= along * twist * weight;
+#endif
     }
 }
 
@@ -638,12 +1027,20 @@ static void bridge_weigh(struct task_work *work, Float x, Float z)
 static void bridge_swing(struct task_work *work)
 {
     struct bridge_plank *planks = VARS(work)->planks;
+#if REGION > REGION_JAPAN
+    struct bridge_plank *plank;
+#endif
     Float diff;
     Float pull;
     int i;
 
     for (i = 0; i < COUNT(work) - 1; i++) {
+#if REGION <= REGION_JAPAN
         diff = planks[i + 1].height - planks[i].height;
+#else
+        plank = &planks[i];
+        diff = plank[1].height - plank->height;
+#endif
         /* @hack spelling: the two tests joined by |, which runs both to a
          * bit with MOVT and ORs the bits (0x8c0a2394 to 0x8c0a23a2). with ||,
          * 10 of 163 words differ */
@@ -652,12 +1049,25 @@ static void bridge_swing(struct task_work *work)
         } else {
             pull = diff * 16.0F;
         }
+#if REGION <= REGION_JAPAN
         planks[i].force += pull + PLANK_WEIGHT;
         planks[i + 1].force += PLANK_WEIGHT - pull;
         pull = planks[i + 1].tilt - planks[i].tilt;
         pull *= 11.5F;
         planks[i].torque += pull;
         planks[i + 1].torque += -pull;
+#else
+        plank = &planks[i];
+        plank->force += pull + PLANK_WEIGHT;
+        plank[1].force += PLANK_WEIGHT - pull;
+        pull = plank[1].tilt - plank->tilt;
+        /* @hack spelling: pull = pull * 11.5F, which keeps the pull in FR4
+         * and PLANK_WEIGHT in FR5 (0x8c09c972); as pull *= 11.5F, the two
+         * trade and 15 of 185 words differ */
+        pull = pull * 11.5F;
+        plank->torque += pull;
+        plank[1].torque += -pull;
+#endif
     }
     for (i = 0; i < COUNT(work); i++) {
         if (planks[i].fixed == 0) {

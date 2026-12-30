@@ -30,7 +30,7 @@
 -- then the lines. The log, compare\timeline.txt, has each game_mode change
 -- and each capture by blank and frame.
 --
--- Addresses are 1ST_READ.BIN's, from config/1st_read/symbols.txt.
+-- Addresses are 1ST_READ.BIN's, from config/jp/1st_read/symbols.txt.
 local GAME_MODE, VSYNC_COUNT = 0x8c7694d0, 0x8c8c2758
 -- ADVERTISE's menus: advertise_task, the screen at +4 of its extra at +44
 local ADVERTISE_TASK, SCREEN_DRIVE = 0x8c941fb0, 4

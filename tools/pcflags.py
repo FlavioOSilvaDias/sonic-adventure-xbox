@@ -1,8 +1,8 @@
-"""Write make pc's per-object SHC flags from config/compilers.mk.
+"""Write make pc's per-object SHC flags from the region's compilers.mk.
 
 Usage: pcflags.py COMPILERS OUT
 
-config/compilers.mk gives each GCC object, under build/dc/, the SHC flags
+compilers.mk gives each GCC object, under build/dc/, the SHC flags
 make dc's float pass reads, beside its SHC objects. OUT gets the same
 flags for each object's make pc counterpart, under build/pc/, and for
 nothing else:
@@ -10,7 +10,7 @@ nothing else:
 - each rule whose targets include a build/dc/ word, with only those
   words, each moved to build/pc/;
 - the own macro, redefined for build/pc/ objects alone, and each call of
-  it, as config/compilers.mk spells it.
+  it, as compilers.mk spells it.
 
 So pc.mk's include adds no flag to an SHC or GCC object. The tool fails on
 an own macro it can't redefine, since its calls would then add flags to the
@@ -29,7 +29,7 @@ RULE = re.compile(r'(?P<targets>[^#\s][^#]*?): (?P<rest>.*)')
 
 
 def convert(lines):
-    """OUT's lines for config/compilers.mk's lines."""
+    """OUT's lines for compilers.mk's lines."""
     out = []
     calling = False
     for line in lines:
@@ -59,7 +59,7 @@ def main():
     with open(sys.argv[1], encoding='utf-8') as f:
         lines = f.read().splitlines()
     with open(sys.argv[2], 'w', encoding='utf-8') as f:
-        f.write('# written by tools/pcflags.py from config/compilers.mk\n')
+        f.write('# written by tools/pcflags.py from compilers.mk\n')
         f.writelines(line + '\n' for line in convert(lines))
 
 

@@ -2846,6 +2846,33 @@ static DWORD __stdcall run_game(LPVOID unused)
               fast ? "on" : "off",
               toggles != 0 && chosen != 0 ? "" : ", but the images have no port_toggles or port_chosen");
     }
+    /* the US and European games' language (xbox/port/system.c's
+     * port_language, a Dreamcast setting's number): HOST_LANGUAGE's, or the
+     * dashboard's. Japan's image has no port_language */
+    {
+        ULONG language = symbol_address(&main_symbols, "port_language");
+
+        if (language != 0) {
+            /* by the dashboard's number: none, English, Japanese, German,
+             * French, Spanish, Italian. any other is English */
+            static const int languages[] = {1, 1, 0, 2, 3, 4, 5};
+            ULONG type, length, dashboard = 0;
+            int number;
+
+            if (ExQueryNonVolatileSetting(XC_LANGUAGE, &type, &dashboard, sizeof dashboard, &length) != 0 ||
+                dashboard >= sizeof languages / sizeof languages[0]) {
+                dashboard = 0;
+            }
+            number = languages[dashboard];
+            if (setting("HOST_LANGUAGE") != NULL) {
+                unsigned long asked = strtoul(setting("HOST_LANGUAGE"), NULL, 10);
+
+                number = asked <= 5 ? (int)asked : 1;
+            }
+            *(volatile int *)language = number;
+            logf_("host: language %d (the dashboard's setting is %lu)\n", number, dashboard);
+        }
+    }
     /* the movies play where D:\movies.pak holds them. HOST_MOVIES=0, or no
      * pack, makes each end as it starts (movie.c's port_movie_skip) */
     if (packs[PACK_MOVIES].count == 0 ||

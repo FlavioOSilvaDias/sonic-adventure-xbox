@@ -4,7 +4,8 @@
  * picture's ISP parameters, with its tag and depth. each scenario queues
  * pictures, each with a plane of its own. at each render's start, the
  * renderer's registers and the packet they find must be its picture's. no
- * bank may open until the picture it held is past its render.
+ * bank may open until the picture it held is past its render, nor while the
+ * renderer reads it.
  *
  * engine/mk/owner.mk compiles owner.c as it stands, with a 32-bit KMDWORD
  * under -Dlong=int. owner.c's WORD takes the machine's words from this file,
@@ -46,9 +47,13 @@
 #define INT_STATUS 0xa05f6900U
 #define INT_STATUS_ERROR 0xa05f6908U
 #define PVR_REGISTERS 0xa05f8000U
+#define SOFT_RESET 0xa05f8008U
+#define RESET_TA 1U
 #define START_RENDER 0xa05f8014U
 #define PARAM_BASE 0xa05f8020U
 #define REGION_BASE 0xa05f802cU
+#define FB_READ_START1 0xa05f8050U
+#define FB_READ_START2 0xa05f8054U
 #define FB_WRITE_START 0xa05f8060U
 #define BACKGROUND_DEPTH 0xa05f8088U
 #define BACKGROUND_TAG 0xa05f808cU
@@ -103,11 +108,16 @@ static uint32_t first;
 static uint32_t rendered[8];
 static uint32_t renders;
 /* TRUE from a render's start to its end, and from a flip to its lists' end.
- * each age counts the vblanks so far */
+ * each age counts the vblanks so far. the renderer reads render_bank's lists
+ * from its render's start to its end, whatever the slots' states say */
 static int rendering;
+static int render_bank;
 static int taking;
 static int hazard_resets;
 static int buffered_dma, pending_list_end, discarded, reject_request;
+/* TRUE where the next reset of the tile accelerator comes just after an ISP
+ * overflow of the input it ends */
+static int overflow_at_reset;
 static uint32_t render_age;
 static uint32_t taking_age;
 
@@ -197,12 +207,21 @@ static uint32_t *word(uint32_t address)
 /* owner.c's WORD */
 volatile KMDWORD *owner_slots_word(KMDWORD address)
 {
+#ifdef OWNER_PICTURES
+    /* Count down on every read. The scripted capture crosses zero. */
+    if (address == 0xffd8000c) {
+        --*word(address);
+    }
+#endif
     return word(address);
 }
 
 /* the owner's calls out. a write of TA_ISP_BASE opens a bank, and the tile
  * accelerator writes its lists over from there. so no slot but the write slot
- * may hold a picture in that bank not past its render */
+ * may hold a picture in that bank not past its render, and the renderer may
+ * not read it */
+
+static void interrupt(const char *events);
 
 void kmiRegisterPhIntHandler(KMINT32 (*function)(void))
 {
@@ -213,9 +232,17 @@ KMINT32 kmiWriteRegister(KMDWORD reg, KMDWORD value)
 {
     int slot;
 
+    if (PVR_REGISTERS + reg == SOFT_RESET && value == RESET_TA &&
+        overflow_at_reset) {
+        overflow_at_reset = 0;
+        interrupt("o");
+    }
     if (PVR_REGISTERS + reg == TA_ISP_BASE) {
         if (taking || buffered_dma || pending_list_end) {
             fail("bank opens with an old transfer or list end pending");
+        }
+        if (rendering && DEVICE.ta_bank[render_bank].isp_base == value) {
+            fail("bank %d opens while the renderer reads it", render_bank);
         }
         for (slot = 0; slot < SLOTS; slot++) {
             KMINT32 state = DEVICE.slot_state[slot];
@@ -319,10 +346,14 @@ void kmiFatalErrorEntry(KMDWORD code)
     fail("the owner stops on fatal error %u", code);
 }
 
+static int completions;
+
 void kmiExCallBackFunc(PKMCALLBACKFUNC function, void *argument)
 {
     (void)function;
-    (void)argument;
+    if (argument == &completions) {
+        completions++;
+    }
 }
 
 /* a render starts. the renderer takes the lists at PARAM_BASE and the plane's
@@ -343,6 +374,7 @@ static void render_started(int slot)
              slot, rendered[(renders - 1) % 8]);
     }
     rendering = 1;
+    render_bank = slot & 1;
     render_age = 0;
     rendered[renders++ % 8] = picture->number;
     if (base != bank->isp_base || *word(REGION_BASE) != bank->region_base ||
@@ -377,12 +409,15 @@ static void render_started(int slot)
 
 /* raise one interrupt of these events and run the handler. l ends the lists
  * of the tile accelerator's slot. v is a vblank, r a render's end, o an ISP
- * overflow and O an object list overflow */
+ * overflow and O an object list overflow. a slot the handler shows must be
+ * the one both fields read */
 static void interrupt(const char *events)
 {
     uint32_t status = 0;
     uint32_t error = 0;
+    KMINT32 states[SLOTS];
     int list;
+    int slot;
 
     for (; *events != '\0'; events++) {
         switch (*events) {
@@ -419,7 +454,23 @@ static void interrupt(const char *events)
     *word(INT_STATUS) = status;
     *word(INT_STATUS_ERROR) = error;
     *word(START_RENDER) = 0;
+    for (slot = 0; slot < SLOTS; slot++) {
+        states[slot] = DEVICE.slot_state[slot];
+    }
     handler();
+    for (slot = 0; slot < SLOTS; slot++) {
+        if (DEVICE.slot_state[slot] == SLOT_SHOWN &&
+            states[slot] != SLOT_SHOWN &&
+            (*word(FB_READ_START1) !=
+                 DEVICE.fb_start[slot & 1] + DEVICE.field_offset[0] ||
+             *word(FB_READ_START2) !=
+                 DEVICE.fb_start[slot & 1] + DEVICE.field_offset[1])) {
+            fail("slot %d is shown, and the fields read frame buffers at %#x "
+                 "and %#x, not its bank's at %#x",
+                 slot, *word(FB_READ_START1), *word(FB_READ_START2),
+                 DEVICE.fb_start[slot & 1]);
+        }
+    }
     if (*word(START_RENDER) != 0) {
         render_started(DEVICE.render_slot);
     }
@@ -523,6 +574,7 @@ static void set_up(const char *name, int sixty)
     rendering = 0;
     hazard_resets = 0;
     taking = buffered_dma = pending_list_end = discarded = reject_request = 0;
+    overflow_at_reset = 0;
     script = "";
     d->latency_model = KM_LATENCYMODEL_2V;
     d->vertex_buffer_model = NOBUF;
@@ -553,6 +605,8 @@ static void set_up(const char *name, int sixty)
     for (list = 0; list < LISTS; list++) {
         d->list_limit[list] = LIST_WORDS * 4 - 64;
     }
+    completions = 0;
+    d->callback[END_RENDER_CALLBACK].argument = &completions;
     d->callback[WAIT_VSYNC_CALLBACK].function = wait_callback;
     for (i = 0; i < SLOTS; i++) {
         d->slot_state[i] = SLOT_FREE;
@@ -666,6 +720,62 @@ static void two_finished(void)
         event('r');
     }
     expect("0 1 2 3 4 5 6");
+}
+
+/* At the timeout boundary a render end can share a blank with
+ * another picture already waiting. The blank sees the first still
+ * rendering. The next blank selects it and starts the second. */
+static void end_at_timeout(void)
+{
+    set_up("a render ends at its last blank", 1);
+    DEVICE.render_timeout = 1;
+    flip(0, "lv");
+    flip(0, "lv(vr)");
+    if (kmiIntStatisticData.render_timeouts || DEVICE.render_busy ||
+        DEVICE.slot_state[0] != SLOT_RENDERED ||
+        DEVICE.slot_state[1] != SLOT_TA_DONE) {
+        fail("the blank timed out a render with its end pending");
+    }
+    event('v');
+    if (DEVICE.slot_state[0] != SLOT_SHOWN ||
+        DEVICE.slot_state[1] != SLOT_RENDERING) {
+        fail("the queued render missed its own blank");
+    }
+    event('r');
+    event('v');
+    expect("0 1");
+}
+
+static void late_end(int fast)
+{
+    set_up("late end after timeout", fast);
+    DEVICE.render_timeout = fast ? 8 : 0;
+    flip(0, "lv");
+    if (fast) {
+        for (int i = 0; i < 9; ++i) {
+            event('v');
+        }
+    }
+    kmiIntStatisticData.render_time = 123;
+    flip(0, "l(vr)");
+    if (!rendering || !DEVICE.render_busy || DEVICE.render_slot != 1 ||
+        DEVICE.slot_state[1] != SLOT_RENDERING || completions ||
+        kmiIntStatisticData.render_time != 123) {
+        fail("the retired render ended its replacement");
+    }
+    DEVICE.render_timeout = 8;
+    event('v');
+    if (DEVICE.slot_state[1] != SLOT_RENDERING || completions) {
+        fail("the replacement was shown before it ended");
+    }
+    event('r');
+    event('r');
+    if (completions != 1 || DEVICE.render_busy ||
+        DEVICE.slot_state[1] != SLOT_RENDERED) {
+        fail("the replacement must finish once");
+    }
+    event('v');
+    expect("0 1");
 }
 
 /* a second picture still waits for its render when its flip ends, as a late
@@ -829,6 +939,39 @@ static void entering(void)
     expect("0 1");
 }
 
+/* at 30 fps the next picture's direct list overflows while the one before it
+ * renders, and 60 fps starts ahead of that render's end. the overflow is the
+ * next picture's, and the renderer keeps its bank to the end */
+static void overflow_as_sixty_starts(void)
+{
+    set_up("a direct list overflows as a render runs and 60 fps starts", 0);
+    flip(0, "lv");
+    event('o');
+    owner_sixty(1);
+    flip(1, "vr");
+    event('v');
+    expect("0");
+}
+
+/* an ISP overflow of the old input comes as kmResetPointer resets the tile
+ * accelerator. the picture drawn in the reset's place doesn't take it */
+static void overflow_at_a_reset(void)
+{
+    set_up("an overflow as a reset ends the old input", 1);
+    flip(1, "l");
+    draw();
+    overflow_at_reset = 1;
+    kmResetPointer();
+    flip(1, "vrl");
+    event('v');
+    event('r');
+    expect("0 2");
+    if (discarded != 0 || kmiIntStatisticData.isp_overflows != 1) {
+        fail("%d discards of 0, and %u ISP overflows counted of 1", discarded,
+             kmiIntStatisticData.isp_overflows);
+    }
+}
+
 /* the rate a seeded run asks from here: the other, one time in sixteen */
 static int rate_seeded(int sixty)
 {
@@ -888,12 +1031,181 @@ static void seeded(uint32_t seed, uint32_t frames)
     }
 }
 
+#ifdef OWNER_PICTURES
+static int save_capture(const char *path)
+{
+    FILE *out = fopen(path, "wb");
+    int written;
+
+    if (!out) {
+        return 1;
+    }
+    written = fwrite((const void *)&owner_pictures, sizeof(owner_pictures), 1,
+                     out) == 1;
+    return fclose(out) != 0 || !written;
+}
+
+/* Run the real recorder past both ring ends. A blank and render completion
+ * in one interrupt should hold the previous selection for one more blank. */
+static int capture(const char *path)
+{
+    int i;
+
+    set_up("picture history", 1);
+    *word(0xffd8000c) = 330;
+    for (i = 0; i < 16; i++) {
+        owner_note_step(0);
+        flip(1, "l");
+        event('v');
+        event('r');
+        owner_note_step(1);
+        owner_note_result(1, 0);
+        flip(0, "lv");
+        if (i != 15) {
+            event('r');
+        }
+    }
+    interrupt("vr");
+    event('v');
+    owner_pictures.control = STOP_ON_REFUSAL;
+    owner_note_result(8, 1);
+    event('v');
+    owner_note_step(2);
+    if (owner_pictures.control != FROZEN) {
+        fail("a refusal left the recorder running");
+    }
+    if (save_capture(path)) {
+        return 1;
+    }
+    owner_pictures.control = STOP_ON_HOLD;
+    event('v');
+    owner_note_step(0);
+    event('v');
+    if (owner_pictures.generation != 1 || owner_pictures.totals.longest != 1) {
+        fail("a hold crossed the refusal");
+    }
+    if (owner_pictures.control != FROZEN) {
+        fail("an empty display check left the recorder running");
+    }
+    if (owner_pictures.totals.streak != 0) {
+        fail("the next hold would count across a stop");
+    }
+    event('v');
+    owner_pictures.control = 0;
+    event('v');
+    owner_note_step(0);
+    event('v');
+    if (owner_pictures.generation != 2 || owner_pictures.irq_count != 2 ||
+        owner_pictures.totals.longest != 1) {
+        fail("resuming crossed a frozen interval");
+    }
+    return failures != 0;
+}
+
+/* A picture already in flight crosses the boundary. The route starts
+ * with its selection, then four holds. Only an overflow and a render
+ * timeout reach the display after the intermediate dump. */
+static int route(const char *start, const char *end)
+{
+    int i;
+
+    flip(1, "l");
+    event('v');
+    owner_pictures.control = RESTART | STOP_ON_REFUSAL | STOP_ON_HOLD;
+    owner_note_step(1);
+    owner_note_result(7, 1);
+    event('v');
+    event('r');
+    owner_note_step(0);
+    if (owner_pictures.control != (STOP_ON_REFUSAL | STOP_ON_HOLD)) {
+        fail("the restart lost its stop conditions");
+    }
+    owner_pictures.control = 0;
+    event('v');
+    for (i = 0; i < 4; i++) {
+        event('v');
+    }
+    owner_note_result(0, 0);
+    if (save_capture(start)) {
+        return 1;
+    }
+    owner_note_step(0);
+    flip(1, "oOv");
+    owner_note_step(1);
+    owner_note_step(2);
+    owner_note_result(1 | (2 << 8), 0);
+    flip(0, "lv");
+    DEVICE.render_timeout = 0;
+    event('v');
+    /* An end after the reset belongs to no running picture. */
+    event('r');
+    event('v');
+    if (kmiIntStatisticData.render_timeouts != 1) {
+        fail("the unfinished render did not time out");
+    }
+    return save_capture(end) || failures != 0;
+}
+
+/* The 30 fps owner can hold before or after looking for a rendered
+ * slot. Neither a skipped field nor a countdown is such a hold. */
+static int gates(const char *path)
+{
+    set_up("30 fps display checks", 0);
+    owner_pictures.control = RESTART;
+    owner_note_step(0);
+    flip(0, "vlv");
+    interrupt("vr");
+    DEVICE.vsync_remaining = 1;
+    flip(0, "lv");
+    DEVICE.display_mode |= KM_DSPMODE_INTERLACE;
+    *word(0xa05f810c) = 0x400;
+    event('v');
+    *word(0xa05f810c) = 0;
+    DEVICE.vsync_remaining = 2;
+    event('v');
+    event('v');
+    return save_capture(path) || failures != 0;
+}
+
+/* A repeated end after selection must not offer the same picture again.
+ * A genuine end on the timeout blank still belongs to its picture.
+ * The next render must wait for its own start and end. */
+static int queued(const char *path)
+{
+    set_up("a picture waits for its own render end", 1);
+    owner_pictures.control = RESTART;
+    owner_note_step(0);
+    flip(0, "lv");
+    event('r');
+    event('v');
+    event('r');
+    event('v');
+    flip(0, "lv");
+    DEVICE.render_timeout = 0;
+    flip(0, "l(vr)");
+    event('v');
+    event('r');
+    event('v');
+    expect("0 1 2");
+    return save_capture(path) || failures != 0;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     uint32_t seeds = argc == 3 ? (uint32_t)strtoul(argv[1], NULL, 0) : 64;
     uint32_t frames = argc == 3 ? (uint32_t)strtoul(argv[2], NULL, 0) : 256;
     uint32_t seed;
 
+#ifdef OWNER_PICTURES
+    if (argc == 6) {
+        return capture(argv[1]) || route(argv[2], argv[3]) || gates(argv[4]) ||
+               queued(argv[5]);
+    }
+    if (argc == 2) {
+        return capture(argv[1]);
+    }
+#endif
     if (argc != 1 && argc != 3) {
         fprintf(stderr, "usage: owner_slots [SEEDS FRAMES]\n");
         return 2;
@@ -901,6 +1213,9 @@ int main(int argc, char **argv)
     one_a_frame("one picture a frame at 30 fps", 0);
     one_a_frame("one picture a frame at 60 fps", 1);
     two_finished();
+    end_at_timeout();
+    late_end(0);
+    late_end(1);
     late_second();
     reset();
     overflow();
@@ -909,6 +1224,8 @@ int main(int argc, char **argv)
     leaving_idle();
     leaving_split();
     entering();
+    overflow_as_sixty_starts();
+    overflow_at_a_reset();
     for (seed = 1; seed <= seeds; seed++) {
         seeded(seed, frames);
     }

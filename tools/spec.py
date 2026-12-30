@@ -118,6 +118,11 @@ config/1st_read/imports.txt, as config.imports() reads it, imports its
 symbol from the image it names into 1ST_READ.BIN under its name. The import
 takes the view that image's symbols.txt spells the symbol's address in.
 
+Each --imports option names a table of more such rows, which follow
+config/imports.txt's as if they were its own: the rows of what only some
+builds link, whose names no image takes in the others, where a row that
+binds nothing would fail.
+
 A row of config/imports.txt is IMAGE NAME PROVIDER SYMBOL VIEW REASON.
 IMAGE * makes it a row for every image that takes NAME and has no row of
 its own for it. A row whose PROVIDER is its IMAGE is an alias, with VIEW -.
@@ -220,11 +225,13 @@ import elf
 import gcclink
 import memory
 from config import HANDOFF, Config, gcc_object, handoffs, imports, order
-from images import CONFIG, images
+from images import home, images
 from tables import ADDRESS, hexa, named, rows
 from tool import content, fail, save
 
 IMPORTS = Path('config/imports.txt')
+# the tables the --imports options name, whose rows follow IMPORTS's
+MORE_IMPORTS = []
 # the record tools/content.py writes beside an image's content's C
 RECORD = 'build/gen/{image}/content.txt'
 # the IMAGE of a row of config/imports.txt for every image, and the VIEW of
@@ -303,7 +310,7 @@ def reviewed(known):
     first = set(found)
     form = (f'not a row: IMAGE NAME PROVIDER SYMBOL VIEW REASON, IMAGE {EVERY} or an image config/ describes, '
             f'PROVIDER an image config/ describes, and VIEW 0x0c or 0x8c, or {OWN} where PROVIDER is IMAGE')
-    for where, fields in rows(IMPORTS):
+    for where, fields in [row for path in (IMPORTS, *MORE_IMPORTS) for row in rows(path)]:
         if len(fields) < 6 or fields[5:] == [HANDOFF]:
             fail(f'{where}: {form}')
         image, name, provider, symbol, spelled, *reason = fields
@@ -409,7 +416,7 @@ def addresses(config, recorded):
         if row.name not in found:
             found[row.name] = row.address
         elif memory.physical(row.address) != memory.physical(found[row.name]):
-            fail(f"{row.where}: gives {row.name} at {hexa(row.address)}, and config/{config.name}/'s tables give it "
+            fail(f"{row.where}: gives {row.name} at {hexa(row.address)}, and {home(config.name)}/'s tables give it "
                  f'at {hexa(found[row.name])}')
     return found
 
@@ -515,14 +522,14 @@ def binding(facts, image, wanted, address, row):
     if row:
         given = facts.tables[row.provider].get(row.symbol)
         if address is not None and given is not None and memory.physical(address) != memory.physical(given):
-            fail(f'{row.where}: config/{image}/ gives {wanted} at {hexa(address)}, and '
-                 f'config/{row.provider}/symbols.txt gives {row.symbol} at {hexa(given)}')
+            fail(f'{row.where}: {home(image)}/ gives {wanted} at {hexa(address)}, and '
+                 f'{home(row.provider)}/symbols.txt gives {row.symbol} at {hexa(given)}')
         if row.symbol not in facts.defined[row.provider]:
             fail(f"{row.where}: {row.provider}'s objects don't define {row.symbol}")
         if row.provider == image:
             return 'alias', row.symbol
         if address is not None and view(address, row.where) != row.view:
-            fail(f'{row.where}: config/{image}/ gives {wanted} at {hexa(address)}, in the '
+            fail(f'{row.where}: {home(image)}/ gives {wanted} at {hexa(address)}, in the '
                  f'{view(address, row.where)} view, and the row takes the {row.view} view')
         if not contract_holds(contract, image, row):
             fail(f"{row.where}: a hand-off, and no state of the memory contract holds {row.provider}'s file, read "
@@ -652,7 +659,7 @@ def kernel(image, added):
     object. An over row fails where it names one kernel twice, or a kernel
     of image's that no row makes. tools/ld.py checks OTHER's, and each
     window's, of which one whose KERNEL is warm is the warm rows'. It fails as content() and elf.read() do on the object."""
-    path, table = CONFIG / image / 'kernel.txt', Table([], [], [], [], [], [], [])
+    path, table = home(image) / 'kernel.txt', Table([], [], [], [], [], [], [])
     if not path.exists():
         return table
     spelling = gcclink.SPELLINGS['KERNEL']
@@ -705,17 +712,13 @@ def kernel(image, added):
             return gcc_object(source, image)
         obj = Path('build/dc', source).with_suffix('.o')
         if not (source.endswith('.c') and obj in added):
-            fail(f'{where}: config/{image}/ places no {source}, and no --add gives {image} its object')
+            fail(f'{where}: {home(image)}/ places no {source}, and no --add gives {image} its object')
         return obj
 
     for where, (name, source, function) in rowed:
         obj = gcc_object_of(where, source)
         read = elf.read(content(obj), obj)
-        allocated = elf.allocated_sections(read)
-        sections = {allocated[symbol.section].name for symbol in read.symbols
-                    if symbol.name == f'_{function}' and elf.names_definition(symbol) and symbol.section in allocated}
-        if name == DATA:
-            sections = {section for section in sections if not gcclink.code(section)}
+        sections = gcclink.sections_of(read, function, data=(name == DATA))
         if len(sections) != 1:
             fail(f'{where}: {obj} defines no {function} in an allocated section'
                  + (' that is no code' if name == DATA else ''))
@@ -749,13 +752,13 @@ def searched(image):
     merge of two records leaves, and it names the first: the spec would
     give the section two places, and tools/order.py, which reads the spec,
     could write no record."""
-    path, out, held = CONFIG / image / 'order.txt', [], {}
+    path, out, held = home(image) / 'order.txt', [], {}
     if not path.exists():
         return out
     forms = {'heat': 'heat HASH', 'text': 'text ADDRESS', 'searched': 'searched PATH INPUT PLACE SIZE'}
     for where, fields in rows(path):
         kinds = ('heat',) if not out else ('text', 'searched') if len(out) == 1 else ('searched',)
-        given = [image, *([str(CONFIG / image / 'heat.txt')] if fields[0] == 'heat' else []), *fields[1:]]
+        given = [image, *([str(home(image) / 'heat.txt')] if fields[0] == 'heat' else []), *fields[1:]]
         if fields[0] not in kinds or not gcclink.fits(fields[0], given):
             fail(f'{where}: not a row: ' + ', or '.join(forms[kind] for kind in kinds))
         if fields[0] == 'searched' and tuple(fields[1:3]) in held:
@@ -790,7 +793,7 @@ def rowed(image):
     A row fails, naming its path:line, where it starts with starts or packed
     and takes neither form, where it names an OUTPUT twice, and where an
     earlier row of the table is one of the two."""
-    path, found, said = CONFIG / image / 'kernel.txt', None, None
+    path, found, said = home(image) / 'kernel.txt', None, None
     for where, fields in rows(path) if path.exists() else ():
         if fields[0] not in (STARTS, PACKED):
             continue
@@ -910,6 +913,8 @@ def main(argv):
     parser.add_argument('--add', metavar=('IMAGE', 'PATH'), nargs=2, action='append', default=[],
                         help="an object that replaces no source's, which IMAGE links after its sources' objects; "
                              'given again, another, in order')
+    parser.add_argument('--imports', metavar='FILE', type=Path, action='append', default=[],
+                        help="a table of more reviewed rows, as config/imports.txt's; given again, another, in order")
     parser.add_argument('--starts', metavar='OUTPUTS', default='',
                         help="the output sections of its data, of .rodata, .data and .bss, joined by commas, that "
                              "each image starts on the 16 KB of the SH-4's operand cache, where its tables place "
@@ -918,6 +923,7 @@ def main(argv):
                         help="write each name nothing binds there, an image, a kind and a name to a line, with gen/ "
                              "after one only its image's content takes")
     args = parser.parse_args(argv)
+    MORE_IMPORTS[:] = args.imports
     known = images()
     contract = memory.contract(known)
     added = {}

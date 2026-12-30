@@ -1,5 +1,9 @@
 /* paths: lines of points through a stage, the tasks each act makes for
  * them, and places along them by distance */
+#ifdef NONMATCHING
+/* A path with no segments leaves the nearest distance at infinity. */
+#include <math.h>
+#endif
 #include <mathf.h>
 #ifdef XBOX
 /* GCC's INFINITY below, which make gcc's headers bring it */
@@ -13,6 +17,11 @@
 #include "stage/stage.h"
 #include "system/task.h"
 #include "system/util.h"
+#ifdef DREAMCAST
+#ifdef NONMATCHING
+#include <sh4zam/shz_mem.h>
+#endif
+#endif
 
 /* the knots path_run_cubic holds, and the most samples cubic_sample takes */
 #define CUBIC_KNOTS 32
@@ -132,8 +141,13 @@ static void cubic_solve(struct cubic_knot *knots, int count)
  * that ends at knot i - 1, so the last span goes unwalked */
 static int cubic_sample(struct cubic_knot *knots, NJS_POINT3 *out, int count)
 {
+#if REGION <= REGION_JAPAN
     Bool active = TRUE;
     int samples = 0;
+#else
+    int samples = 0;
+    Bool active = TRUE;
+#endif
     int i;
     Float distance;
     Float ahead;
@@ -287,6 +301,14 @@ static void segment_ends(struct path *path, struct path_sample *sample,
     int before;
     int after;
 
+#ifdef NONMATCHING
+    /* A lone point is its own neighbour on both sides. Fixing only the
+     * preceding index would still read point 1. */
+    if (path->count == 1) {
+        out[0] = out[1] = path->points[0];
+        return;
+    }
+#endif
     around[1] = path->points[index];
     before = index - 1;
     after = index + 1;
@@ -411,7 +433,17 @@ Bool path_sample(struct path *path, struct path_sample *sample)
     }
 #endif
     segment_ends(path, sample, i, segment);
+#ifdef NONMATCHING
+#ifdef DREAMCAST
+    /* faster: length is strictly positive (0 becomes 1.0F above), so
+     * shz_divf_fsrra replaces FDIV */
+    part = shz_divf_fsrra(sample->distance - sum, length);
+#else
     part = (sample->distance - sum) / length;
+#endif
+#else
+    part = (sample->distance - sum) / length;
+#endif
     sample->ang_x = point->ang_x;
     sample->ang_z = point->ang_z;
     sample->smooth_x =
@@ -429,13 +461,46 @@ Bool path_sample(struct path *path, struct path_sample *sample)
     sample->pos_copy.x = sample->pos.x;
     sample->pos_copy.y = sample->pos.y;
     sample->pos_copy.z = sample->pos.z;
+#ifdef NONMATCHING
+#ifdef DREAMCAST
+    {
+        shz_sincos_t pz = zam_fsca(sample->ang_z);
+        shz_sincos_t px = zam_fsca(sample->ang_x);
+        shz_sincos_t sz = zam_fsca(sample->smooth_z);
+        shz_sincos_t sx = zam_fsca(sample->smooth_x);
+
+        sample->up.x = -(pz.sin * px.cos);
+        sample->up.y = pz.cos * px.cos;
+        sample->up.z = px.sin;
+        sample->smooth_up.x = -(sz.sin * sx.cos);
+        sample->smooth_up.y = sz.cos * sx.cos;
+        sample->smooth_up.z = sx.sin;
+    }
+#else
     sample->up.x = -(njSin(sample->ang_z) * njCos(sample->ang_x));
     sample->up.y = njCos(sample->ang_z) * njCos(sample->ang_x);
     sample->up.z = njSin(sample->ang_x);
     sample->smooth_up.x = -(njSin(sample->smooth_z) * njCos(sample->smooth_x));
     sample->smooth_up.y = njCos(sample->smooth_z) * njCos(sample->smooth_x);
     sample->smooth_up.z = njSin(sample->smooth_x);
+#endif
+#else
+    sample->up.x = -(njSin(sample->ang_z) * njCos(sample->ang_x));
+    sample->up.y = njCos(sample->ang_z) * njCos(sample->ang_x);
+    sample->up.z = njSin(sample->ang_x);
+    sample->smooth_up.x = -(njSin(sample->smooth_z) * njCos(sample->smooth_x));
+    sample->smooth_up.y = njCos(sample->smooth_z) * njCos(sample->smooth_x);
+    sample->smooth_up.z = njSin(sample->smooth_x);
+#endif
+#ifdef NONMATCHING
+    /* Stopped paths repeat the last point. A repeated point has no
+     * heading, and FSRRA of its zero squared length would give infinity. */
+    if (delta.x != 0.0F || delta.y != 0.0F || delta.z != 0.0F) {
+        njUnitVector(&delta);
+    }
+#else
     njUnitVector(&delta);
+#endif
     sample->ahead = delta;
     return TRUE;
 }
@@ -456,6 +521,18 @@ Bool path_sample_from(struct path *path, struct path_sample *sample,
 Bool path_find_segment(struct path *path, Float distance, Uint32 *index)
 {
     struct path_point *point = path->points;
+#ifdef NONMATCHING
+    /* Keep count as the past-end index without reading a length there. */
+    Float sum = 0.0F;
+    Uint32 i;
+
+    for (i = 0; i < path->count; i++) {
+        sum += point[i].length;
+        if (!(distance > sum)) {
+            break;
+        }
+    }
+#else
     Float sum = point->length;
     Uint32 i;
 
@@ -463,6 +540,7 @@ Bool path_find_segment(struct path *path, Float distance, Uint32 *index)
         point++;
         sum += point->length;
     }
+#endif
     *index = i;
     return TRUE;
 }
@@ -496,11 +574,123 @@ Float path_wrap(struct path *path, Float distance)
     return float_wrap(distance, path->length);
 }
 
+#ifdef NONMATCHING
+/* Use the same squared length for both the projection and its distance. */
+ALWAYS_INLINE Float path_length_sq(Float x, Float y, Float z)
+{
+#ifdef DREAMCAST
+    return shz_mag_sqr3f(x, y, z);
+#else
+    return (x * x) + (y * y) + (z * z);
+#endif
+}
+#endif
+
 /* a path that stops has a segment fewer than it has points, and a loop's
  * last segment runs back to its first point */
 Float path_find_nearest(struct path *path, NJS_POINT3 *pos, NJS_POINT3 *nearest,
                         Float *along)
 {
+#ifdef NONMATCHING
+    /* Two segments far apart along a folded path can give the same
+     * rounded distance. A smaller square earns a comparison of the
+     * roots. Only a smaller root changes the travel coordinate. */
+    struct path_point *point = path->points;
+    int last = 1 - path->ends;
+    Float best_sq = INFINITY;
+    Float best = INFINITY;
+    Float best_along = 0.0F;
+    Float start = 0.0F;
+    NJS_POINT3 best_on = {0.0F, 0.0F, 0.0F};
+    int i;
+
+    if (path->count <= last) {
+        return INFINITY;
+    }
+    for (i = path->count; i > last; i--, point++) {
+        /* Use the same travel units as path_sample, including at repeats. */
+        Float length = point->length != 0.0F ? point->length : 1.0F;
+        Float t;
+        NJS_POINT3 *from = &point->pos;
+        NJS_POINT3 *to = i != 1 ? &point[1].pos : &path->points[0].pos;
+        NJS_POINT3 on;
+        Float dist_sq;
+        Float abx;
+        Float aby;
+        Float abz;
+        Float apx;
+        Float apy;
+        Float apz;
+        Float ab_len2;
+        Float t_num;
+        Float dx;
+        Float dy;
+        Float dz;
+
+        abx = to->x - from->x;
+        aby = to->y - from->y;
+        abz = to->z - from->z;
+        apx = pos->x - from->x;
+        apy = pos->y - from->y;
+        apz = pos->z - from->z;
+#ifdef DREAMCAST
+        if (i > 2) {
+            SHZ_PREFETCH(point + 2);
+        }
+        t_num = shz_dot6f(apx, apy, apz, abx, aby, abz);
+#else
+        t_num = (apx * abx) + (apy * aby) + (apz * abz);
+#endif
+        /* Behind the start, the projection needs no segment length. */
+        if (t_num <= 0.0F ||
+            (ab_len2 = path_length_sq(abx, aby, abz)) <= 0.0F) {
+            t = 0.0F;
+            on = *from;
+            dx = apx;
+            dy = apy;
+            dz = apz;
+        } else {
+            if (t_num >= ab_len2) {
+                t = 1.0F;
+                on = *to;
+            } else {
+#ifdef DREAMCAST
+                t = shz_divf_fsrra(t_num, ab_len2);
+#else
+                t = t_num / ab_len2;
+#endif
+                on.x = from->x + (abx * t);
+                on.y = from->y + (aby * t);
+                on.z = from->z + (abz * t);
+            }
+            dx = pos->x - on.x;
+            dy = pos->y - on.y;
+            dz = pos->z - on.z;
+        }
+        dist_sq = path_length_sq(dx, dy, dz);
+        if (dist_sq < best_sq) {
+            Float away = sqrtf(dist_sq);
+
+            best_sq = dist_sq;
+            if (away < best) {
+                best = away;
+                best_on = on;
+                best_along = start + t * length;
+                if (away == 0.0F) {
+                    break;
+                }
+            }
+        }
+        start += length;
+    }
+    if (along != NULL) {
+        *along = best_along;
+    }
+    if (nearest != NULL) {
+        *nearest = best_on;
+    }
+    return best;
+#else
     struct path_point *point = path->points;
     int last = 1 - path->ends;
     Float best;
@@ -510,11 +700,6 @@ Float path_find_nearest(struct path *path, NJS_POINT3 *pos, NJS_POINT3 *nearest,
     NJS_POINT3 on;
     int i;
 
-#ifdef NONMATCHING
-    /* repairs a path with no segment, where the image returns best unset.
-     * nothing on such a path is near, so this side's best is INFINITY */
-    best = INFINITY;
-#endif
     for (i = path->count; i > last; i--) {
         Float length = point->length;
         NJS_POINT3 *from = &point->pos;
@@ -552,6 +737,7 @@ Float path_find_nearest(struct path *path, NJS_POINT3 *pos, NJS_POINT3 *nearest,
         start += length;
     }
     return best;
+#endif
 }
 
 /* the point part of the way through span index of a quadratic b-spline,

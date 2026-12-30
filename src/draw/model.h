@@ -1,5 +1,8 @@
-/* the model renderer, in assembly: Ninja basic models, shaded from a palette
- * and sent straight to the tile accelerator's lists */
+/* the model renderer: Ninja basic models, shaded from a palette and sent
+ * straight to the tile accelerator's lists. model.src draws them in
+ * assembly, as this file says. make dc's src/draw/model.c and the walk it
+ * includes, engine/dc/sa1/model.c, draw them in C. their comments list where
+ * they depart from what this file says */
 #ifndef DRAW_MODEL_H
 #define DRAW_MODEL_H
 #include <ninja.h>
@@ -97,10 +100,10 @@ void draw_models_end(void);
  * mode. Ninja's _cull drawers drop them too.
  *
  * with MODEL_CLIP set the original Ninja drawer handles clipping.
- * the forms depart from njDrawModel in two ways. njDrawModel clamps the
- * constant material's color and alpha between 0 and 1. the forms clamp its
- * color alone. a single-sided quad or polygon loses each triangle that
- * faces away. Ninja keeps or drops it whole as its first triangle faces */
+ * the forms hold the constant material's color and alpha between 0 and 1,
+ * as njDrawModel does. they depart from it in one way. a single-sided quad
+ * or polygon loses each triangle that faces away. Ninja keeps or drops it
+ * whole as its first triangle faces */
 void draw_tree_like_ninja(NJS_OBJECT *object);
 void draw_action_like_ninja(NJS_ACTION *action, Float frame);
 #endif
@@ -118,8 +121,15 @@ Bool draw_in_view(Float x, Float y, Float z, Float radius);
 /* draw_in_view's test on any step, for what step 1 draws for a frame's
  * second picture */
 Bool draw_in_view_any_step(Float x, Float y, Float z, Float radius);
+/* the farthest the models of object's hierarchy reach from its root's
+ * origin: each node's distance from its parent's origin, summed down the
+ * hierarchy, plus its model's center's distance and radius. scales are taken
+ * as 1. so a motion that only turns the nodes stays within it */
+Float draw_reach(NJS_OBJECT *object);
 /* forget the land's shading, which the draws bake and keep across pictures,
- * for a land about to load */
+ * for a land about to load. draw_model_unculled bakes a model by its
+ * address. so a model it draws keeps its address, its point count and its
+ * normals until this call */
 void draw_bake_forget(void);
 #endif
 

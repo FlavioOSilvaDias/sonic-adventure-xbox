@@ -143,6 +143,7 @@ To make the physics more accurate to the Dreamcast version, the port computes so
 | --- | --- |
 | `HOST_WIDESCREEN=0`, `=1`, `=2` | 4:3; 16:9; or the dashboard's widescreen setting (the default). 720p is always 16:9 |
 | `HOST_60FPS=1` | 60 frames a second: each stage frame split into two pictures |
+| `HOST_LANGUAGE=N` | the US and European games' language: 0 Japanese, 1 English, 2 German, 3 French, 4 Spanish, 5 Italian. Left out, the dashboard's on the Xbox and English on the PC. Japan's game has no such choice |
 | `HOST_720P=1` | 1280×720 output, 16:9, no antialiasing |
 | `HOST_MOVIES=0` | skips the movies (on by default where `movies.pak` is on the console) |
 | `HOST_MSAA=0` | no antialiasing: the scene on a 640×480 surface, copied to the screen as the antialiased one is resolved |
@@ -327,7 +328,7 @@ ls ~/refs/nxdk/tools/extract-xiso/build/extract-xiso ~/refs/dsp-tools/bin/dsp563
 
 Copy the `.gdi` file and its three tracks into the project's `orig/` folder. The `.gdi` may have any name, but there must be only one, and the tracks must keep the names written inside it.
 
-Git ignores these files, so they can't be committed by accident. The build checks the game's files against `SHA256SUMS` and stops if the disc is another release.
+Git ignores these files, so they can't be committed by accident. The build checks the game's files against `config/jp/SHA256SUMS` and stops if the disc is another release.
 
 ### Step 5: build
 
@@ -423,7 +424,7 @@ sh xbox/test/all.sh
 
 ## Upstream
 
-The tree is upstream's 6e5a40e (reshaped/sonic-adventure), merged on 2026-11-20 into the port's first commit, deb4c2a, which forked from 25a3d31. The port follows upstream's Dreamcast port, `make dc`, not its native PC game: its C, guards and composition (`config/dreamcast.mk`), compiled for x86 under `NONMATCHING` and `XBOX`, never `DREAMCAST`. To take a newer upstream, apply `git diff 6e5a40e NEW` to the tree, then check `make check`, `make dc`, `make xbox-pc-test xbox-pc-test-link` and an xemu run.
+The tree is upstream's 0611b8f (reshaped/sonic-adventure), merged on 2026-12-30. The port follows upstream's Dreamcast port, `make dc`, not its native PC game: its C, guards and composition (`config/dreamcast.mk`), compiled for x86 under `NONMATCHING` and `XBOX`, never `DREAMCAST`. To take a newer upstream, merge its main into the `upstream-sync` branch, then check `make check`, `make dc`, `make xbox-pc-test xbox-pc-test-link` and an xemu run.
 
 - **Shipped sides:** `polygon.c`'s console rewrites (`engine/tools/marks.py`'s `CONSOLE`, by `tools/pcconsole.py`) take their shipped side, as upstream's native game does.
 - **The drawer:** every one of upstream's live draws (`sa_present_live`'s formats) goes to the renderer as a run, the host's own vertices, rather than as the tile accelerator's in Kamui's lists; the lists keep each draw's header and the run's mark, in the draws' order (`xbox/engine/sa1/emit.h`). Models draw through upstream's layer, `src/draw/model.c`, into the port's walk, `xbox/engine/sa1/model.c`, the old make gcc drawer with its GPU path, which projects and clips on the CPU what the NV2A can't take whole. Sprites, screen polygons, 2D polygons and lines, 3D lines and easy models run upstream's sends unchanged, through thin wrappers in `xbox/engine/sa1/` and `xbox/engine/sa1/strip.h`, with small `XBOX` branches in `engine/dc/sa1/sprite.h`, `engine/dc/sa1/easy.h` and `engine/dc/njsprite.h`; the easy models' kernel is `xbox/engine/batch.h`'s C. Ninja's print is one run a print (`sdk/ninja/njDebug.c`). `xbox/engine/` comes before `engine/dc/` on the include path, so a header there takes the place of the Dreamcast's. Still in the lists: Ninja's own draws outside those formats, as `njDrawTriangle3D` and `njDrawPolygon3D`, a few dozen vertices a frame in the demos.
@@ -433,7 +434,7 @@ The tree is upstream's 6e5a40e (reshaped/sonic-adventure), merged on 2026-11-20 
 
 ## How the port was made
 
-The port started from the GCC port, now upstream's Dreamcast port, not the matching build: [PORTS.md](PORTS.md) replaces `.src` files with C and keeps SHC's results under guards. The port defines `XBOX` and compiles with `NONMATCHING` defined too, never `DREAMCAST`.
+The port started from the GCC port, now upstream's Dreamcast port, not the matching build: [GCC.md](GCC.md) replaces `.src` files with C and keeps SHC's results under guards. The port defines `XBOX` and compiles with `NONMATCHING` defined too, never `DREAMCAST`.
 
 - **Stage 0, the PC build:** `make xbox-pc-test` (then `make pc`) compiles every C source for i386 with Clang, SSE math, the float pass and the guards.
 - **Stage 1, no SH-4 code:** every game `.src` file but the movie player's became C in `xbox/`, each checked by `xbox/test/run.sh` under `qemu-sh4` against the original assembly. Ninja's inline bodies became C by `tools/sh4lift.py` and `tools/sh2c.py`.

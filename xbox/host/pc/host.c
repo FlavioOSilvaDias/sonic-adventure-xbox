@@ -1305,6 +1305,16 @@ int main(int argc, char **argv)
             return 1;
         }
     }
+    /* HOST_LANGUAGE=N: the US and European games' language, a Dreamcast
+     * setting's number: 0 Japanese, 1 English, 2 German, 3 French, 4 Spanish,
+     * 5 Italian (xbox/port/system.c's port_language, which Japan's lacks) */
+    if (getenv("HOST_LANGUAGE") != NULL) {
+        uint32_t language = symbol_address(&main_symbols, "port_language");
+
+        if (language != 0) {
+            *(volatile int *)(uintptr_t)language = atoi(getenv("HOST_LANGUAGE"));
+        }
+    }
     game_main = (void (*)(void))(uintptr_t)symbol_address(&main_symbols, "main");
     if (game_main == NULL) {
         fprintf(stderr, "host: 1st_read has no main\n");

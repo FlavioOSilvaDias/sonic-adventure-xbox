@@ -6,9 +6,11 @@ leaving the tree as it is, with SITES's text replaced and CONSOLE's guards
 taken at their matching side, and lists in DIR's overlaid.txt the structs a
 macro lays over a task's records, and those a data file holds. It removes
 from DIR a copy of a source the tree holds no longer, so no include finds one.
+It ends before it writes where a root of the copy and one of the tree's hold
+one another, either way, as the copy would then write over the sources.
 
-marks.py mark DIR FILE.i marks a source's preprocessed C in place, once make
-dc's float pass has read it, as that pass can't read __ptr32. marks.py ninja
+marks.py mark DIR FILE.i marks a source's preprocessed C in place, once the
+float pass has read it, as that pass can't read __ptr32. marks.py ninja
 FILE.i marks Ninja's models and motions alone, for the adapter's C.
 
 963 macros lay one kind's struct over a task's vars, work, motion, force or
@@ -59,6 +61,10 @@ makes a float, so the pass names it one"""
 import re
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+from images import elsewhere  # noqa: E402
+from regions import run  # noqa: E402
 
 ROOTS = 'src', 'modules', 'events'
 # what the game's C reaches by a path from its own directory outside the
@@ -114,19 +120,18 @@ SITES = {
     'src/system/task.c': [
         ('Uint8 heap_arena[HEAP_SIZE + sizeof(struct heap_block)]\n    __attribute__((aligned(HEAP_BOUNDARY)));\n',
          ''),
-        ('void task_destroy(struct task *task)\n{\n    struct task *next;\n    struct task *prev;\n\n',
-         'void task_destroy(struct task *task)\n{\n    struct task *next;\n    struct task *prev;\n\n'
-         '    native_hook_task_destroy(task);\n    native_task_destroy(task);\n'),
+        ('    present_forget(task);\n',
+         '    native_hook_task_destroy(task);\n    native_task_destroy(task);\n    present_forget(task);\n'),
         # the adapter keys a draw to the task whose step runs, a child's as a
         # root's
-        ('                present_run(task, step);\n#else', '                native_task_step(task, step);\n#else'),
+        ('                present_run(task, step);\n#endif\n#else', '                native_task_step(task, step);\n#endif\n#else'),
         ('        present_run(child, child->step);\n#else', '        native_task_step(child, child->step);\n#else'),
         ('void task_draw_level(int level)\n{\n    struct task *task;\n    struct task *next;\n'
          '    void (*draw)(struct task *task);\n\n',
          'void task_draw_level(int level)\n{\n    struct task *task;\n    struct task *next;\n'
          '    void (*draw)(struct task *task);\n\n    native_draw_level(level);\n'),
-        ('        present_draw(task, draw);\n#else', '        native_task_draw(task, draw);\n#else'),
-        ('        present_draw(child, draw);\n#else', '        native_task_draw(child, draw);\n#else'),
+        ('        present_draw(task, draw);\n#endif\n#else', '        native_task_draw(task, draw);\n#endif\n#else'),
+        ('        present_draw(child, draw);\n#endif\n#else', '        native_task_draw(child, draw);\n#endif\n#else'),
         ('    task = task_alloc(level, step);\n',
          '    native_hook_task_flags(flags);\n    task = task_alloc(level, step);\n'),
         ('    task = task_free_list;\n    if (task == NULL) {\n        return NULL;\n    }\n    none = NULL;\n',
@@ -269,6 +274,11 @@ MARKED_SITES = {
     # word by word
     'src/draw/motion.c': [BLEND],
     'events/shared/motion.c': [BLEND],
+    # The slot belongs to the object. Its child and sibling each hold
+    # one 32-bit address even when the pointer to the slot is wider.
+    'src/player/player.h': [
+        ('player_rig_set_link(NJS_OBJECT **slot,', f'player_rig_set_link(NJS_OBJECT *{MARK} *slot,'),
+    ],
     'src/player/player.c': [
         ('    void **keys = (void **)motion->mdata;', f'    void *{MARK} *keys = (void *{MARK} *)motion->mdata;'),
     ],
@@ -301,11 +311,14 @@ HOOKS = {
 }
 # the console's rewrites of shipped C in the SH-4's own instructions that
 # keep a matching side: the collision index's searches, the ball's sweep and
-# the near list's walk. the host takes each one's matching side. a guard is
-# known by its first line of code past its #ifdef, whatever comment opens it,
-# with the count of guards that open so
+# the near list's walk, and polygon_find_sides, whose rewrite opens with
+# the reach test it shares with the index. the host takes each
+# one's matching side. a guard is known by its first line of code past its
+# #ifdef, whatever comment opens it, with the count of guards that open so
 CONSOLE = {
     'src/collision/polygon.c': {
+        'ALWAYS_INLINE Bool side_too_far(const NJS_POINT3 *first, const NJS_POINT3 *pos)': 1,
+        '    struct surface *side;': 1,
         '    collision_mesh_pool_init_indexed(mesh_pool, MESHES);': 2,
         '            triangles = strip.count - 2;': 1,
         '#define NEAR_END (near_polygons + NEAR_POLYGONS)': 1,
@@ -511,8 +524,19 @@ def nested(names, sources):
 
 
 def tree(dest):
-    files = sorted(p for root in ROOTS for p in Path(root).rglob('*.[ch]'))
-    sources = {p: p.read_text(errors='surrogateescape') for p in files}
+    # a copy over the sources would rewrite them in place, and one among them would read itself as sources and
+    # remove each source it doesn't stand for. a link that takes a root of the copy to the sources does the same
+    for root in ROOTS:
+        source = Path(root).resolve()
+        for copy in ROOTS:
+            at = (dest / copy).resolve()
+            if at == source or source in at.parents or at in source.parents:
+                sys.exit(f"{dest}: the copy's {copy}/ and the tree's {root}/ hold one another, and the copy would "
+                         "write over the sources: name a directory apart from them")
+    # the tree holds every region's sources, and the copy the build's
+    apart = elsewhere()
+    files = sorted(p for root in ROOTS for p in Path(root).rglob('*.[ch]') if p.as_posix() not in apart)
+    sources = {p: text_of(p) for p in files}
     # a source that has moved, or a struct that has taken another name, would
     # leave its table's entry standing for nothing
     for path in (*SITES, *CONSOLE):
@@ -545,6 +569,13 @@ def tree(dest):
         path.unlink()
     put(dest / 'overlaid.txt', '\n'.join(sorted(names)) + '\n')
     print(f'{len(names)} overlaid structs, {written} files written, {len(stale)} removed')
+
+
+def text_of(path):
+    """the text of the source at path as the build's region compiles it,
+    without a test of REGION or another region's lines: a site's text stands
+    in a region's own lines, one directly above the next"""
+    return run(Path(path).read_text(errors='surrogateescape'), path)[0]
 
 
 def replaced(path, text, old, replacement, count=1):
