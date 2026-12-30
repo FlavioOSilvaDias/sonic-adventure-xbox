@@ -1,6 +1,6 @@
 # Xbox
 
-The port of this byte-matching decompilation of *Sonic Adventure* (JP, HDR-0001, v1.007) to the original Xbox with [nxdk](https://github.com/XboxDev/nxdk), by way of a native build. `dependencies.md` lists the software to install.
+The port of this byte-matching decompilation of *Sonic Adventure* (Japan 1.007, US 1.005 and Europe 1.003) to the original Xbox with [nxdk](https://github.com/XboxDev/nxdk), by way of a native build. `dependencies.md` lists the software to install.
 
 - [Goal and limits](#goal-and-limits)
 - [What has been implemented](#what-has-been-implemented)
@@ -26,13 +26,13 @@ The port of this byte-matching decompilation of *Sonic Adventure* (JP, HDR-0001,
 Checks that must keep passing:
 
 - `make check`: "4309 files match SHA256SUMS".
-- `xbox/test/all.sh`: 22 SH-4 translation tests, 0 real differences (a zero's sign and a NaN's bits don't count).
+- `xbox/test/all.sh`: 23 SH-4 translation tests, 0 real differences (a zero's sign and a NaN's bits don't count).
 - `xbox/test/sh4_sse.sh` and `xbox/test/fpu_exact.sh`: the SH-4 FPU models, 0 differences and "fpu_exact: 0 real".
 - Docs: `git add -N XBOX.md && PYTHONPATH=tools:tests python3 -m unittest tests.test_docs; git reset -q XBOX.md`
 
 ## What has been implemented
 
-- **The whole game builds and runs:** all 253 images (1ST_READ.BIN and its overlays) linked for i386 at their console addresses and loaded as on the console. Played on a real Xbox: logo, title, menus, Sonic's story, Emerald Coast, Speed Highway, Red Mountain and other stages; saves go to a memory card image on the hard disk.
+- **The whole game builds and runs:** all 253 images of the Japanese game (1ST_READ.BIN and its overlays), and all 255 of the US one, linked for i386 at their console addresses and loaded as on the console. Played on a real Xbox: logo, title, menus, Sonic's story, Emerald Coast, Speed Highway, Red Mountain and other stages; saves go to a memory card image on the hard disk.
 - **The port layer** (`xbox/port/`) stands in for the SDK's hardware layers: interrupts and timers, disc files, pads, fibers, Kamui's lists and video memory, the renderer, movies, math, the overlay and the reports.
 - **Two hosts:** a native PC program (SDL2 and OpenGL, `xbox/host/pc/`) for debugging and headless runs, and the Xbox XBE (nxdk and pbkit, `xbox/host/xbox/`).
 - **Graphics on the NV2A:** the PowerVR's lists drawn through pbkit with a vertex program and ten combiner programs; per-pixel table fog; two-sample antialiasing; a subtle bloom in stages; textures converted ahead of time to the NV2A's formats (DXT1/DXT3, swizzled 16-bit for 2D art), with mipmaps where the Dreamcast has them.
@@ -183,7 +183,13 @@ You need:
 - **A computer** with Linux, macOS on Apple silicon, or Windows 10 or 11 with WSL2. Ubuntu 26.04 and macOS 27.2 are tested; Fedora isn't.
 - **About 10 GB of free disk space**, your disc's files included.
 - **An internet connection** for the first build, which downloads and checks some of its own tools.
-- **Your own copy of the disc**: the Japanese *Sonic Adventure*, HDR-0001, version 1.007, dumped as a `.gdi` file and its three tracks. Other releases don't work. The build can't download it.
+- **Your own copy of the disc**, dumped as a `.gdi` file and its three tracks. The build can't download it. Three releases work, each built with its own `REGION`:
+
+  | Disc | Product code | `REGION` |
+  |---|---|---|
+  | Japan 1.007 | HDR-0001 | `jp` (the default) |
+  | US 1.005 | MK-51000 | `us` |
+  | Europe 1.003 | MK-51000-50 | `eu` |
 - **Time:** the first build compiles a whole compiler (GCC for the Dreamcast's SH-4 processor) and then the game. Allow a couple of hours.
 
 ### Step 1: install the tools
@@ -328,7 +334,7 @@ ls ~/refs/nxdk/tools/extract-xiso/build/extract-xiso ~/refs/dsp-tools/bin/dsp563
 
 Copy the `.gdi` file and its three tracks into the project's `orig/` folder. The `.gdi` may have any name, but there must be only one, and the tracks must keep the names written inside it.
 
-Git ignores these files, so they can't be committed by accident. The build checks the game's files against `config/jp/SHA256SUMS` and stops if the disc is another release.
+Git ignores these files, so they can't be committed by accident. The build checks the game's files against `config/jp/SHA256SUMS`, or the `us` or `eu` one, and stops if the disc is another release.
 
 ### Step 5: build
 
@@ -344,6 +350,14 @@ For that folder and the disc image for xemu:
 make xbox-disc
 ```
 
+For the US or European disc, set `REGION` first, in each new terminal, for example:
+
+```sh
+export REGION=us
+```
+
+`build/` holds one region at a time. For a second region, use a second checkout with its own `orig/`.
+
 Run one `make` at a time. Warnings are normal. The build succeeded if its last line is, for `make xbox`:
 
 ```text
@@ -356,7 +370,7 @@ and for `make xbox-disc`:
 run.sh: build/xbox/sonic.iso, 1.1G
 ```
 
-Along the way, both print `253 images linked; 0 over their areas`.
+Along the way, both print `253 images linked; 0 over their areas`, or 255 images for the US game.
 
 If the build stops or you interrupt it, run the same command again: it carries on from where it was. With nothing changed, a build takes about a minute. To build again after updating the source, run `git pull`, then the same command.
 
@@ -368,6 +382,8 @@ If the build stops or you interrupt it, run the same command again: it carries o
 
 1. Copy everything in `build/xbox/iso/` to `E:\SONICADV\` on the console, for example by FTP.
 2. Start `default.xbe` from there.
+
+Each region keeps its own saves, all in `E:\SONICADV\`: `vmu_A1.bin` for Japan's game, `vmu_us_A1.bin` and `vmu_eu_A1.bin` for the others.
 
 Settings are lines of `E:\SONICADV\host.txt` ([Debug flags](#debug-flags)). The build can write them too, as `make xbox XBOX_SETTINGS="HOST_OVERLAY=1"`.
 
@@ -395,7 +411,7 @@ Settings are lines of `E:\SONICADV\host.txt` ([Debug flags](#debug-flags)). The 
 - **The steps of `make xbox`**, each skipped where it's up to date: `make dc` (the Dreamcast port's images and their link spec, which the x86 images link by; the first run builds GCC 16.2 for SH-4 into `tools/sh-elf`), the x86 images and their packs, the disc extracted from `orig/` into `build/disc`, then the Xbox host and the console's packs. It needs no `make check`, which builds the matching images, a separate goal.
 - **Time, building in parallel:** on Ubuntu, 19 minutes from an empty `build/`, on top of GCC's own build. On an M1 Pro, 15 minutes, after a `make dc-check` of 9½ minutes had built GCC and some of the objects.
 - **Space:** on Linux, about 5.3 GB in `build/` and 1.2 GB in `tools/sh-elf`; on macOS, 6.3 GB and 130 MB.
-- **Two objects never compile for x86**, the loader's `kmsurfac` workaround and `syCache`, which the port replaces. Each build retries them, and `xbox-pc-test` reports `compiled 3356 of 3358 objects`.
+- **Two objects never compile for x86**, the loader's `kmsurfac` workaround and `syCache`, which the port replaces. Each build retries them, and `xbox-pc-test` reports `compiled 3356 of 3358 objects` for Japan's game. The US game has no such `kmsurfac`, and reports `compiled 3358 of 3359`.
 - **nxdk and nxdk-audio:** `xbox/host/xbox/run.sh` puts `~/refs/nxdk/bin` (`NXDK_DIR`) on `PATH` itself. It applies the port's pbkit patch, `xbox/third_party/nxdk-pbkit-lost-swap.patch`, to that checkout once. It clones nxdk-audio from https://github.com/Ryzee119/nxdk-audio to `~/refs/nxdk-audio` (`NXDK_AUDIO_DIR`) at the port's revision and applies `xbox/third_party/nxdk-audio-loop-start.patch` once.
 - **Tested on macOS with** an M1 Pro with 16 GB, macOS 27.2, Xcode's Python 3.9.6, LLVM and lld 21.1.8, GNU make 4.4.1, GNU sed 4.10, CMake 4.5.1 and cargo 1.100.0.
 

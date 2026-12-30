@@ -1103,7 +1103,7 @@ store_decimal:
      * store writes one float */
     if (destination) {
         if (state->length == 'L') {
-            *(long double *)destination = *(float *)result;
+            *(long_double *)destination = *(float *)result;
         } else if (state->length == 'l') {
             *(double *)destination = *(float *)result;
         } else {

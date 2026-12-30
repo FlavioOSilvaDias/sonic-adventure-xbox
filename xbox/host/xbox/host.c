@@ -1490,7 +1490,11 @@ static void raw_get_date(int fields[7])
 /* memory cards: E:\SONICADV\vmu_A1.bin and the like */
 static void card_path(int drive, char *out, size_t room)
 {
-    snprintf(out, room, "E:\\SONICADV\\vmu_%c%d.bin", 'A' + drive / 2, drive % 2 + 1);
+    /* xbox/port/system.c's port_card_region, which Japan's image lacks */
+    ULONG region = symbol_address(&main_symbols, "port_card_region");
+
+    snprintf(out, room, "E:\\SONICADV\\vmu_%s%c%d.bin", region != 0 ? (const char *)(uintptr_t)region : "",
+             'A' + drive / 2, drive % 2 + 1);
 }
 
 static int raw_card_exists(int drive)

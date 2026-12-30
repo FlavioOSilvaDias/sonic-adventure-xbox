@@ -4171,52 +4171,14 @@ Bool polygon_sweep(struct polygon_ball *ball, NJS_OBJECT *object, Uint32 flags)
 }
 #else
 
-#if REGION <= REGION_JAPAN
-/* polygon_sweep's WEIGH uses give &tri[1] and &tri[2] R9 and R8 (0x8c02a5dc
- * to 0x8c02a5e4), and x0 and y0 FR4 and FR5 (0x8c02a630, 0x8c02a636).
- * without them all, each pair trades and 69 of 1121 words differ. without
- * any one of them alone, 11 to 197 words differ */
-Bool polygon_sweep(struct polygon_ball *ball, NJS_OBJECT *object, Uint32 flags)
-{
-    struct collision_mesh *mesh;
-    struct polygon **near;
-    struct touch_polygon *touch;
-    struct polygon_contact *hit_contact;
-    struct touch_polygon *touched;
-    struct polygon_contact *listed;
-    Bool found;
-    int count;
-    Bool hit;
-    Bool more;
-    Uint32 two_sided;
-    int nearest;
-    int i;
-    Float length;
-    Float spacing;
-    Float travelled;
-    Float radius;
-    Float height;
-    Float scale;
-    Float e1;
-    Float e2;
-    Float e3;
-    NJS_POINT3 tri[3];
-    NJS_POINT3 pos;
-    NJS_VECTOR speed;
-    NJS_VECTOR normal;
-    NJS_VECTOR stride;
-    NJS_POINT3 at;
-    struct polygon_contact contact;
-    NJS_VECTOR part;
-
-    if (ball->radius <= 0.0F) {
-        return FALSE;
-    }
-    touch_polygon_count = 0;
-    length = njScalor(&ball->speed);
-    spacing = ball->radius * 0.5F;
 #ifdef XBOX
-    /* the sweep below steps a ball of no radius, or a speed that isn't a
+/* whether polygon_sweep may sweep ball, whose speed is length long, by
+ * *step a step, which it widens where port_sweep_cap has it */
+ALWAYS_INLINE Bool port_sweep_check(struct polygon_ball *ball, Float length, Float *step)
+{
+    Float spacing = *step;
+
+    /* polygon_sweep steps a ball of no radius, or a speed that isn't a
      * number, forever: travelled never reaches length. the port's Xbox host
      * hung there once in Emerald Coast under xemu, where the PC host, on
      * the same route, didn't. such a sweep touches nothing here */
@@ -4271,8 +4233,60 @@ Bool polygon_sweep(struct polygon_ball *ball, NJS_OBJECT *object, Uint32 flags)
             }
         }
         if (port_sweep_cap && widened > spacing) {
-            spacing = widened;
+            *step = widened;
         }
+    }
+    return TRUE;
+}
+#endif
+
+#if REGION <= REGION_JAPAN
+/* polygon_sweep's WEIGH uses give &tri[1] and &tri[2] R9 and R8 (0x8c02a5dc
+ * to 0x8c02a5e4), and x0 and y0 FR4 and FR5 (0x8c02a630, 0x8c02a636).
+ * without them all, each pair trades and 69 of 1121 words differ. without
+ * any one of them alone, 11 to 197 words differ */
+Bool polygon_sweep(struct polygon_ball *ball, NJS_OBJECT *object, Uint32 flags)
+{
+    struct collision_mesh *mesh;
+    struct polygon **near;
+    struct touch_polygon *touch;
+    struct polygon_contact *hit_contact;
+    struct touch_polygon *touched;
+    struct polygon_contact *listed;
+    Bool found;
+    int count;
+    Bool hit;
+    Bool more;
+    Uint32 two_sided;
+    int nearest;
+    int i;
+    Float length;
+    Float spacing;
+    Float travelled;
+    Float radius;
+    Float height;
+    Float scale;
+    Float e1;
+    Float e2;
+    Float e3;
+    NJS_POINT3 tri[3];
+    NJS_POINT3 pos;
+    NJS_VECTOR speed;
+    NJS_VECTOR normal;
+    NJS_VECTOR stride;
+    NJS_POINT3 at;
+    struct polygon_contact contact;
+    NJS_VECTOR part;
+
+    if (ball->radius <= 0.0F) {
+        return FALSE;
+    }
+    touch_polygon_count = 0;
+    length = njScalor(&ball->speed);
+    spacing = ball->radius * 0.5F;
+#ifdef XBOX
+    if (!port_sweep_check(ball, length, &spacing)) {
+        return FALSE;
     }
 #endif
     touch = touch_polygons;
@@ -4614,6 +4628,11 @@ Bool polygon_sweep(struct polygon_ball *ball, NJS_OBJECT *object, Uint32 flags)
     touch_polygon_count = 0;
     length = njScalor(&ball->speed);
     spacing = ball->radius * 0.5F;
+#ifdef XBOX
+    if (!port_sweep_check(ball, length, &spacing)) {
+        return FALSE;
+    }
+#endif
     touch = touch_polygons;
     found = FALSE;
     target = object;

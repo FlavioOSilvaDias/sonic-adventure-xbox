@@ -606,12 +606,27 @@ class Translate:
                 self.braf_label = label
         code = self.body.code
         constants = {}
+        # the constants at each branch to a label, and how many branches or
+        # table entries name it. a label keeps what every way to it agrees on,
+        # where each lies ahead of it, and nothing otherwise
+        arrivals = {}
+        named = [a for o, a in code if o in ('BT', 'BF', 'BT/S', 'BF/S', 'BRA')]
+        named += [label for label, _ in self.braf_table or []]
         i = 0
         while i < len(code):
             op, args = code[i]
             if op == 'label':
                 self.out.append(f'{self.label(args)}:;')
-                constants.clear()
+                ways = arrivals.get(args, [])
+                if len(ways) < named.count(args):
+                    constants.clear()
+                else:
+                    # the text above falls into it but past a jump's delay slot
+                    if i < 2 or code[i - 2][0] not in ('BRA', 'RTS', 'JMP', 'BRAF'):
+                        ways = [*ways, dict(constants)]
+                    constants.clear()
+                    if ways:
+                        constants.update(set(ways[0].items()).intersection(*(w.items() for w in ways[1:])))
                 i += 1
                 continue
             if op in DELAYED:
@@ -624,6 +639,8 @@ class Translate:
                     # the table's MOV.W loads the label's offset: as its index
                     pass
                 self.branch(op, args, code[j], constants)
+                if op in ('BT/S', 'BF/S', 'BRA'):
+                    arrivals.setdefault(args, []).append(dict(constants))
                 i = j + 1
                 continue
             if (self.braf_table and op == 'MOV.W' and '@(R0,' in args.upper()):
@@ -634,6 +651,8 @@ class Translate:
                 i += 1
                 continue
             self.step(op, args, constants)
+            if op in ('BT', 'BF'):
+                arrivals.setdefault(args, []).append(dict(constants))
             i += 1
         self.out.append('done:;')
         for number_, name_ in self.globals.items():

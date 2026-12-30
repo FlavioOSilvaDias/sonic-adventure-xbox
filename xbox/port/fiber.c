@@ -145,6 +145,16 @@ Sint32 syFbrSetIntStack(void *stack)
     return stack == NULL ? -1 : 0;
 }
 
+#if REGION > REGION_JAPAN
+/* an interrupt runs on the stack it breaks into, so there is none to set */
+Sint32 syFbrPreInit(Sint32 *stack, int nword);
+Sint32 syFbrPreInit(Sint32 *stack, int nword)
+{
+    (void)nword;
+    return syFbrSetIntStack(stack);
+}
+#endif
+
 void syFbrSwitchToFiber(struct sy_fiber *fiber)
 {
     struct sy_fiber *from = current;

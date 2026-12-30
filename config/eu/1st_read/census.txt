@@ -56,6 +56,7 @@ sdk/shinobi/syhw.c                               0x0cff0000                  1  
 # the rows --dc alone counts: numbers a non-matching build holds at a name's
 # address, in a file 1ST_READ.BIN's SHC build doesn't read or in its image
 modules/movie/movie.c                            0x8c900000                  1  anchor  WORK              0x8c900000  0x8cc00000  up to 3 MB from MODULE_AREA, through P1, reserving room for mwPlyCalcWorkSofdec's player work
+src/progress/movie.c                             0x8ceb0000                  1  anchor  MOVIE_LOAD        0x8ceb0000  0x8cedd110  XBOX's MOVIE_LOAD, MOVIE.BIN's origin, where the console's file loads whole while the port's code for it lives apart
 modules/shooting/shooting.c                      0x0cb80000                  1  anchor  EXTRA_AREA        0x0cb80000  0x0cc00000  EXTRA_AREA as shooting_scene_file holds it. 1ST_READ.BIN's loader reads shtpath1.PRS or shtpath2.PRS there, whose first word points at the course's scenes
 # the bodies 1ST_READ.BIN's sources take from the disc
 build/gen/src/camera/layouts/camera_layouts.inc  0x0cb50000  0x0cb68000    109  anchor  CAMERA_AREA_0     0x0cb50000  0x0cb68000  camera_layouts' rows, each the address of an act's camera file in the area loader_read_camera reads it to

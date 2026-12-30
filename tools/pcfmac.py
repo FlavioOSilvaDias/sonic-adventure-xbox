@@ -46,6 +46,12 @@ CALL = re.compile(
 )
 DECLARE = re.compile(r'^declare (?:[\w ]+ )?float @llvm\.(?:experimental\.constrained\.)?fmuladd\.f32\(.*\n?', re.M)
 OTHER = re.compile(r'@llvm\.(?:experimental\.constrained\.)?fmuladd\.(?!f32\()[\w.]+\(')
+# a multiply-add of doubles, whose operands and metadata read alike
+DOUBLE = re.compile(
+    r'^( *)(%[\w.]+) = ((?:tail )?call) double @llvm\.experimental\.constrained\.fmuladd\.f64\('
+    r'(double [^,()]+), (double [^,()]+), (double [^,()]+)'
+    r'(, metadata !"round\.dynamic", metadata !"fpexcept\.(?:ignore|strict|maytrap)")\)(.*)$', re.M)
+DOUBLE_DECLARE = re.compile(r'^declare (?:[\w ]+ )?double @llvm\.experimental\.constrained\.fmuladd\.f64\(.*\n?', re.M)
 
 
 # the constrained operations' rounding and exceptions, as -frounding-math
@@ -114,8 +120,34 @@ def define_inline(text):
     return text.rstrip('\n') + '\n' + '\n'.join(out) + '\n'
 
 
+def split_doubles(text):
+    """TEXT with each multiply-add of doubles a product and a sum, as clang
+    writes them uncontracted: xbox/include/sh4.h's sh4_fmac adds an exact
+    product by them, and the console has no FMAC of doubles"""
+    names = 0
+
+    def split(match):
+        nonlocal names
+        names += 1
+        indent, result, call, a, b, c, modes, rest = match.groups()
+        product = f'%fmuladd.product.{names}'
+        return (f'{indent}{product} = {call} double @{CONSTRAINED}fmul.f64({a}, {b}{modes}){rest}\n'
+                f'{indent}{result} = {call} double @{CONSTRAINED}fadd.f64(double {product}, {c}{modes}){rest}')
+
+    text = DOUBLE.sub(split, text)
+    if names:
+        text = DOUBLE_DECLARE.sub('', text)
+        for name in ('fmul.f64', 'fadd.f64'):
+            if not re.search(rf'^declare [^\n]*@{re.escape(CONSTRAINED + name)}\(', text, re.M):
+                result, arguments = INTRINSICS[name].split(' ', 1)
+                text = text.rstrip('\n') + f'\ndeclare {result} @{CONSTRAINED}{name}{arguments}\n'
+    return text
+
+
 def rewrite(text, path='IR'):
-    """TEXT with each float multiply-add a call of @port_fmac.inline"""
+    """TEXT with each float multiply-add a call of @port_fmac.inline, and
+    each one of doubles a product and a sum"""
+    text = split_doubles(text)
     other = OTHER.search(text)
     if other:
         sys.exit(f'{path}: a multiply-add of another type than float, {other.group(0)}: give it a rule first')

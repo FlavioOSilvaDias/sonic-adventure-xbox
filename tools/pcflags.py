@@ -9,11 +9,11 @@ nothing else:
 
 - each rule whose targets include a build/dc/ word, with only those
   words, each moved to build/pc/;
-- the own macro, redefined for build/pc/ objects alone, and each call of
-  it, as compilers.mk spells it.
+- the own macro, and the US's and Europe's sdk_own, each redefined for
+  build/pc/ objects alone, and each call of them, as compilers.mk spells it.
 
 So pc.mk's include adds no flag to an SHC or GCC object. The tool fails on
-an own macro it can't redefine, since its calls would then add flags to the
+either macro where it can't redefine it, since its calls would then add flags to the
 SHC objects a second time.
 """
 
@@ -23,6 +23,9 @@ import sys
 OWN = ('own = $(foreach s,$1,$(eval build/$s.obj build/stub/$s.obj build/dc/$s.o: private GAME += $2)'
        '$(eval %/obj/$s.o: private GAME += $2))')
 PC_OWN = 'own = $(foreach s,$1,$(eval build/pc/$s.o: private GAME += $2))'
+SDK_OWN = ('sdk_own = $(foreach s,$1,$(eval build/$s.obj build/stub/$s.obj build/dc/$s.o: '
+           'private SDK += $2))')
+PC_SDK_OWN = 'sdk_own = $(foreach s,$1,$(eval build/pc/$s.o: private SDK += $2))'
 # a rule's targets end at the first ': ', so a target may be a substitution
 # reference, as $(LOADER_C:%.c=build/dc/%.o)
 RULE = re.compile(r'(?P<targets>[^#\s][^#]*?): (?P<rest>.*)')
@@ -38,7 +41,12 @@ def convert(lines):
                 raise SystemExit(f'pcflags.py: own is no longer {OWN!r}; update the tool')
             out.append(PC_OWN)
             continue
-        if line.startswith('$(call own,'):
+        if line.startswith('sdk_own ='):
+            if line != SDK_OWN:
+                raise SystemExit(f'pcflags.py: sdk_own is no longer {SDK_OWN!r}; update the tool')
+            out.append(PC_SDK_OWN)
+            continue
+        if line.startswith(('$(call own,', '$(call sdk_own,')):
             calling = True
         if calling:
             out.append(line)

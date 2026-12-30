@@ -240,6 +240,45 @@ void syChainDeleteHandler(SYCHAIN chain)
     }
 }
 
+#if REGION > REGION_JAPAN
+/* kdapi.c's handler slots, which the US and European games' Maple DMA end
+ * runs in order. the backup library puts buExecServer in one, where Japan's
+ * adds it to the event's chain */
+#define KD_HANDLERS 32
+static void (*kd_handlers[KD_HANDLERS])(void);
+static SYCHAIN kd_chain;
+void kdSetHandler(Uint32 no, void (*handler)(void));
+
+static void run_kd_handlers(void *arg)
+{
+    int k;
+
+    (void)arg;
+    for (k = 0; k < KD_HANDLERS; k++) {
+        if (kd_handlers[k] != NULL) {
+            kd_handlers[k]();
+        }
+    }
+}
+
+void kdSetHandler(Uint32 no, void (*handler)(void))
+{
+    if (no < KD_HANDLERS) {
+        kd_handlers[no] = handler;
+    }
+    if (kd_chain == 0) {
+        kd_chain = syChainAddHandler(SYD_CHAIN_EVENT_IML4_MPDMAE, run_kd_handlers, 0, NULL);
+    }
+}
+
+/* the way out to the Dream Passport browser, which the Xbox has none of
+ * (XBOX.md#goal-and-limits): main's leave goes on into the game again */
+void ntLDBrowser(void);
+void ntLDBrowser(void)
+{
+}
+#endif
+
 /* the timer counts 781250 times a second, as the console's TMU at the
  * peripheral clock over 64, from the host's microseconds */
 Uint32 syTmrGetCount(void)
@@ -481,6 +520,15 @@ Sint32 syCfgGetSoundMode(Sint32 *mode)
  * game runs (HOST_LANGUAGE, or the dashboard's on the Xbox). Japan's game
  * asks for none */
 volatile int port_language = SYD_CFG_ENGLISH;
+
+/* the region in the names of the hosts' memory card files, vmu_us_A1.bin and
+ * the like, since each region's game saves under the same name, SONICADV_SYS.
+ * Japan's image has none, and its card is vmu_A1.bin */
+#if REGION == REGION_EUROPE
+const char port_card_region[] = "eu_";
+#else
+const char port_card_region[] = "us_";
+#endif
 
 Sint32 syCfgGetLanguage(Sint32 *language)
 {

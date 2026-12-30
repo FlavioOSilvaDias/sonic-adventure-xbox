@@ -564,6 +564,36 @@ void mwPlyFinishSofdec(void)
     kmSetWaitVsyncCallback(NULL, NULL);
 }
 
+#if REGION > REGION_JAPAN
+/* the bytes of work the US and European games' movie.c gives a player, which
+ * the port's takes from host_api's movie_memory: none */
+Sint32 mwPlyCalcWorkSofdec(Sint32 ftype, Sint32 max_bps, Sint32 max_width, Sint32 max_height, Sint32 nfrm_pool_wk)
+{
+    (void)ftype;
+    (void)max_bps;
+    (void)max_width;
+    (void)max_height;
+    (void)nfrm_pool_wk;
+    return 0;
+}
+
+/* the movie's place on a 50 Hz PAL display, which the port, always on a VGA
+ * cable, never has */
+void mwPlySetDispPos(MWPLY mwply, Float lx, Float ly)
+{
+    (void)mwply;
+    (void)lx;
+    (void)ly;
+}
+
+void mwPlySetDispSize(MWPLY mwply, Float sx, Float sy)
+{
+    (void)mwply;
+    (void)sx;
+    (void)sy;
+}
+#endif
+
 MWPLY mwPlyCreateSofdec(MWS_PLY_CPRM_SFD *cprm)
 {
     (void)cprm;

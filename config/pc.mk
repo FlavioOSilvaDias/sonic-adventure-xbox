@@ -39,7 +39,7 @@ PC_TARGET += -g -gdwarf-4 $(call quoted,-fdebug-prefix-map=$(CURDIR)=.)
 # then reads long float, and nothing takes it, so its guard is set
 PC_TARGET += -DNONMATCHING -DXBOX -DNDEBUG -D__CLANG_MAX_ALIGN_T_DEFINED
 # and the build's region with each region's macro, as make dc's
-# (TOOLCHAIN.md#regions). the port is Japan's game
+# (TOOLCHAIN.md#regions)
 PC_TARGET += $(REGION_CPP)
 # Clang reads the tree as make dc's GCC does, the reading tools/csource.py
 # and tools/inline.py model: __clang__ undefined, since the tree's #ifdef
@@ -138,7 +138,8 @@ SH2C_sdk/ninja/njLtSrcs.c := --picture --declare 'extern const Float fpow_tbl[17
 # place of, which tools/pclink.py leaves out of every image: Shinobi, the
 # disc, pads, cards, timers, interrupts and sound, and Kamui, the PowerVR's
 # driver. PC_SKIPPED is the images the port leaves out: loader, the hand-off
-# to Dream Passport (XBOX.md#goal-and-limits). PC_STUBBED is the images whose
+# to Dream Passport (XBOX.md#goal-and-limits), as sg_dpldr.c is in the US and
+# European games, which xbox/port/system.c's ntLDBrowser replaces. PC_STUBBED is the images whose
 # names nothing defines yet take tools/pclink.py's stubs
 # Kamui's sources but those that build the polygon headers' words and set
 # the renderer's state, which the port keeps, as xbox/port/kamui.c says
@@ -159,6 +160,6 @@ PC_SHINOBI_KEPT := sdk/shinobi/ov_main.c sdk/shinobi/rfiber.c sdk/shinobi/vmsapi
 # (xbox/modules/movie/sdk/njRotateViewYAbsolute.c)
 PC_DROPPED := $(filter-out modules/movie/sdk/njRotateViewYAbsolute.c,$(wildcard modules/movie/sdk/*.c)) \
 	$(patsubst %.src,%.c,$(wildcard modules/movie/sdk/*.src)) $(filter-out $(PC_SHINOBI_KEPT),$(wildcard sdk/shinobi/*)) $(filter-out $(PC_KAMUI_KEPT),$(wildcard sdk/ninja/*_kamui_lib.c)) \
-	sdk/ninja/kmutil_workaround_for_sh_lnk.c
+	sdk/ninja/kmutil_workaround_for_sh_lnk.c sdk/network/sg_dpldr.c
 PC_SKIPPED := loader
 PC_STUBBED := 1st_read

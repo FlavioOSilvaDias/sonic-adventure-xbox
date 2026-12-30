@@ -233,8 +233,6 @@ void njBlank(void *arg)
     _nj_blank_count_++;
 }
 
-#if REGION <= REGION_JAPAN
-/* wait for a vertical sync to end: the one under way, or else the next */
 #ifdef XBOX
 /* the port layer's wait for the host's next vertical blank, where the
  * console spins on the video chip's sync status */
@@ -245,6 +243,8 @@ void waitVsync(void)
     port_wait_vsync();
 }
 #else
+#if REGION <= REGION_JAPAN
+/* wait for a vertical sync to end: the one under way, or else the next */
 void waitVsync(void)
 {
     while (!(SYNC_STATUS & SYNC_VERTICAL)) {
@@ -252,7 +252,6 @@ void waitVsync(void)
     while (SYNC_STATUS & SYNC_VERTICAL) {
     }
 }
-#endif
 #else
 /* wait until the video output reaches scan line 0, then until it leaves it */
 void waitVsync(void)
@@ -262,6 +261,7 @@ void waitVsync(void)
     while (!(SYNC_STATUS & SYNC_LINE)) {
     }
 }
+#endif
 #endif
 
 #if REGION <= REGION_JAPAN
@@ -467,10 +467,12 @@ void njInitSystem(Int mode, Int frame, Int count)
     kmSetWaitVsyncCount(_nj_waitvsync_count);
     njInitGlobal();
 #if REGION > REGION_JAPAN
+#ifndef XBOX /* the Xbox has no such bus */
     if ((SB_REVISION & BUS_REVISION_MASK) < BUS_REVISION_MIN) {
         njSetBorderColor(BORDER_ORANGE);
         _NJ_GO_TO_LOOP();
     }
+#endif
 #endif
 }
 

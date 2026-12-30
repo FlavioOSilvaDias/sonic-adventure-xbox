@@ -375,7 +375,11 @@ static const char *saves_dir = "build/pc/saves";
 
 static void card_path(int drive, char *out, size_t room)
 {
-    snprintf(out, room, "%s/vmu_%c%d.bin", saves_dir, 'A' + drive / 2, drive % 2 + 1);
+    /* xbox/port/system.c's port_card_region, which Japan's image lacks */
+    uint32_t region = symbol_address(&main_symbols, "port_card_region");
+
+    snprintf(out, room, "%s/vmu_%s%c%d.bin", saves_dir, region != 0 ? (const char *)(uintptr_t)region : "",
+             'A' + drive / 2, drive % 2 + 1);
 }
 
 static int raw_host_card_exists(int drive)

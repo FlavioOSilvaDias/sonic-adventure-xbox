@@ -926,6 +926,12 @@ int game_mode_step(void)
         sound_load_stage();
         /* fall through */
     case GAME_MODE_MENU_RUN:
+#ifdef XBOX
+        /* a report's place, as in Japan's step above */
+        if (port_place_enter()) {
+            result = MENU_TRIAL;
+        } else
+#endif
         result = ADVERTISE->step(&menu_entrance);
         switch (result) {
         case OVERLAY_RUNNING:
