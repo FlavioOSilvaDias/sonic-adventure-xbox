@@ -1071,6 +1071,10 @@ int hints_used;
 #ifdef NONMATCHING
 Bool stage_limit_cleared;
 #endif
+#ifdef XBOX
+/* TRUE from a recording's start until its one late frame has run */
+static Bool replay_late_due;
+#endif
 struct trial_time trial_times[TRIAL_TIMES];
 struct mirror_list mirrors;
 NJS_VECTOR scratch_vector;
@@ -3667,6 +3671,9 @@ static void stage_reset_play(void)
     }
     recording_next = DEMO_RECORDING;
     recording_buttons = 0;
+#ifdef XBOX
+    replay_late_due = TRUE;
+#endif
     dat_8c751454 = (void *)0x0cbc0000;
     pad_enable_player(3); /* 3, like any number but 0 and 1, means both */
     ring_reset_stagger();
@@ -3880,6 +3887,29 @@ static int stage_run_step(void)
     return 0;
 }
 
+#ifdef XBOX
+/* whether a frame's second step ended late enough for an extra one. play
+ * goes by the time, as the image does. a demo's replay can't: some of a
+ * step's work runs on a frame's first step alone, so an extra step trades
+ * which of the recording's samples that work meets, and Europe's Knuckles
+ * demo (Red Mountain) catches its wall only after an odd number of them
+ * near the start. a console that loads at another speed gives another
+ * number, and he falls. so a replay takes one, in its first frame, and no
+ * other by the time: with one, each of the six demos plays its recording to
+ * the end. a cone's cleared limit still gives its own */
+static Bool stage_step_late(Float limit)
+{
+    if (demo_playing && demo_event < 0 && recording_on &&
+        recording_mode == RECORDER_PLAY) {
+        Bool late = replay_late_due || stage_limit_cleared;
+
+        replay_late_due = FALSE;
+        return late;
+    }
+    return timer_elapsed() >= limit;
+}
+#endif
+
 /* a frame of play: frame_step_count steps, and one more when the second
  * ends ACTION_LIMIT or more after the frame began. per_info's presses then
  * hold every step's, and the hud and its timer draw. it returns 0 */
@@ -3938,9 +3968,15 @@ static int stage_run_action(void)
             limit = 0.0F;
         }
 #endif
+#ifdef XBOX
+        if (frame_step == 1 && stage_step_late(limit)) {
+            extra++;
+        }
+#else
         if (frame_step == 1 && timer_elapsed() >= limit) {
             extra++;
         }
+#endif
         frame_step++;
         if (frame_step < frame_step_count + extra) {
             frame_wait_step(frame_step_count - frame_step + extra);
