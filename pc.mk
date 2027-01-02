@@ -43,7 +43,14 @@ include $(PC_HOT)
 # less the objects xbox/ replaces, once PC_XBOX_OBJ is set below, so that the
 # compilers' rules leave those to xbox/'s
 PC_CONSOLE_C := src/collision/polygon.c
-PC_INLINE_C := $(filter-out $(PC_CONSOLE_C),$(INLINE_C))
+# the gameplay sources that take the original's side of upstream's rewrites,
+# from the copies below (tools/pcoriginal.py), since the matching C is the
+# port's reference
+PC_ORIGINAL_C := src/camera/camera.c src/path/path.c src/path/steps.c \
+	src/collision/collision.c src/collision/ground.c src/collision/world.c \
+	src/object/placement.c src/object/object_tasks.c src/object/helpers.c src/system/helpers.c \
+	$(addprefix src/player/,player.c sonic.c tails.c knuckles.c amy.c big.c e102.c effects.c)
+PC_INLINE_C := $(filter-out $(PC_CONSOLE_C) $(PC_ORIGINAL_C),$(INLINE_C))
 pc_of = $(filter-out $(PC_XBOX_OBJ),$(patsubst build/%.obj,build/pc/%.o,$(filter-out $(PC_INLINE_C:%.c=build/%.obj),$1)))
 PC_C_OBJ := $(call pc_of,$(C_SOURCE_OBJ))
 PC_INLINE_OBJ := $(patsubst %.c,build/pc/%.o,$(filter-out $(DONOR_C),$(PC_INLINE_C)))
@@ -220,6 +227,11 @@ $(PC_CONSOLE_C:%=build/pc/console/%): build/pc/console/%: % tools/pcconsole.py e
 	$(Q)mkdir -p $(@D) && python3 tools/pcconsole.py $< $@
 $(PC_CONSOLE_C:%.c=build/pc/%.o): build/pc/%.o: build/pc/console/%.c
 $(PC_CONSOLE_C:%.c=build/pc/%.o): PC_FROM = build/pc/console/$(@:build/pc/%.o=%.c)
+# and the gameplay's
+$(PC_ORIGINAL_C:%=build/pc/original/%): build/pc/original/%: % tools/pcoriginal.py
+	$(Q)mkdir -p $(@D) && python3 tools/pcoriginal.py $< $@
+$(PC_ORIGINAL_C:%.c=build/pc/%.o): build/pc/%.o: build/pc/original/%.c
+$(PC_ORIGINAL_C:%.c=build/pc/%.o): PC_FROM = build/pc/original/$(@:build/pc/%.o=%.c)
 
 # A source in xbox/ takes no SHC flags or float pass, as make dc's
 # composition doesn't, and finds headers as dc.mk's DC_INC does
